@@ -88,7 +88,7 @@ window.PROPOSAL_SPEC = {
     { id: "R26", kind: "用户要求", name: "简洁界面与进展可视化", pages: "用户请求", phase: "本次原型", acceptance: "使用浅色和细边框。层级、状态看板和年度路线图读取同一套记录。年度标书计划和实际填入的目标日期分栏展示。" },
     { id: "R27", kind: "用户要求", name: "支持 Notion 对接", pages: "用户请求", phase: "CSV 可用；授权后可读取数据源", acceptance: "按稳定编号交换管理字段，导入前显示新增、变更和跳过记录。只读连接需要授权指定 Notion 数据源。" },
     { id: "R28", kind: "用户要求", name: "在 GitHub 保存项目记录", pages: "用户请求", phase: "GitHub 私有仓库", acceptance: "连接同一个 GitHub 仓库后可从不同设备读取项目。新增、编辑和导入都在 GitHub 确认提交后更新看板。" },
-    { id: "R29", kind: "用户要求", name: "成员提交、管理员审核", pages: "用户请求", phase: "GitHub 私有待审库", acceptance: "受邀成员通过网站入口提交新项目或更新。管理员审核通过后，项目改动写入正式项目库，并记录审核结果。" }
+    { id: "R29", kind: "用户要求", name: "访客提交、管理员审核", pages: "用户请求", phase: "网站表单及 GitHub 私有待审库", acceptance: "访客直接在工作台提交新项目或更新。提交保存到私有待审库。管理员审核通过后，项目同步到公开工作台，审核结果留存在 GitHub。" }
   ],
   roles: [
     { name: "项目负责人", access: "项目范围内查看与协调；确认分工、计划变更和验收责任。数据访问另按授权。", status: "角色建议，具体人员待确认" },

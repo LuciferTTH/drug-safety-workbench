@@ -57,7 +57,7 @@ window.ProjectExchange = (() => {
     return [month, day, year].join("/");
   }
 
-  function cleanFields(input) {
+  function cleanFields(input, { publicView = false } = {}) {
     const values = {};
     for (const [key, limit] of Object.entries(fieldLengths)) {
       values[key] = String(input[key] ?? "").trim();
@@ -70,7 +70,7 @@ window.ProjectExchange = (() => {
     if (!statuses.some(([key]) => key === values.status)) throw new Error("状态不在工作台支持的范围内。");
     values.due = dateValue(input.due || "");
     if (input.due && !values.due) throw new Error("目标日期无效，请使用 YYYY-MM-DD 或 MM/DD/YYYY。");
-    if (values.status === "done" && !values.evidence) throw new Error("选择「已验收」时，请填写验收依据。");
+    if (values.status === "done" && !values.evidence && !publicView) throw new Error("选择「已验收」时，请填写验收依据。");
     if (values.status === "blocked" && !values.nextAction) throw new Error("选择「受阻」时，请填写解阻的下一步。");
     return values;
   }
@@ -212,7 +212,7 @@ window.ProjectExchange = (() => {
     return { changes, errors, unchanged };
   }
 
-  function projectRecords(records, plan, parents) {
+  function projectRecords(records, plan, parents, options) {
     if (!Array.isArray(records)) throw new Error("项目记录格式有误。");
     const recorded = new Map();
     for (const row of records) {
@@ -226,15 +226,25 @@ window.ProjectExchange = (() => {
       const row = recorded.get(item.id);
       recorded.delete(item.id);
       const progress = Object.fromEntries(editableFields.map(field => [field, row?.[field]]));
-      return { ...item, ...cleanFields({ ...item, ...progress }), origin: "proposal", updatedOn: dateValue(row?.updatedOn) };
+      return { ...item, ...cleanFields({ ...item, ...progress }, options), origin: "proposal", updatedOn: dateValue(row?.updatedOn) };
     });
     for (const row of recorded.values()) {
       items.push({
-        ...cleanFields(row), id: row.id, parentId: row.parentId, years: [],
+        ...cleanFields(row, options), id: row.id, parentId: row.parentId, years: [],
         updatedOn: dateValue(row.updatedOn), origin: row.origin === "notion" ? "notion" : "added"
       });
     }
     return items;
+  }
+
+  function submissionDraft(record, parents) {
+    const { parentId, existingId = "", fields } = record;
+    if (!parents.has(parentId) || !fields?.progress) throw new Error("提交中缺少研究部分或项目情况。");
+    if (existingId && (!itemIdPattern.test(existingId) || !existingId.startsWith(parentId + "-"))) {
+      throw new Error("已有子项目编号与研究部分不匹配。");
+    }
+    return { parentId, existingId, fields: cleanFields({ ...fields, status: fields.status || "todo" }),
+      changesStatus: Boolean(fields.status) };
   }
 
   function submissionFields(body, parents) {
@@ -258,9 +268,9 @@ window.ProjectExchange = (() => {
     if (existingId && (!itemIdPattern.test(existingId) || !existingId.startsWith(parentId + "-"))) {
       throw new Error("已有子项目编号与研究部分不匹配。");
     }
-    return { parentId, existingId, fields: cleanFields({ ...values, status: "todo" }) };
+    return submissionDraft({ parentId, existingId, fields: values }, parents);
   }
 
   return { columns, statuses, editableFields, today, dateValue, cleanFields, exportCsv, parseCsv, prepareImport,
-    projectRecords, submissionFields };
+    projectRecords, submissionDraft, submissionFields };
 })();

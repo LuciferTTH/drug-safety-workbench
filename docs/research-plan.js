@@ -26,3 +26,16 @@ window.RESEARCH_PLAN = [
   { id: "WP05-04", parentId: "WP05", name: "责任分担与协同处置", reference: "第58页 · §3.1.5.2", years: [2030], deliverable: "响应、事后评估及责任分担流程", suggestedNext: "登记处置责任与复盘材料" },
   { id: "WP05-05", parentId: "WP05", name: "治理共识与政策建议", reference: "第63—64页 · 表5.1", years: [2030], deliverable: "专家共识、政策建议和供结题总报告采用的材料", suggestedNext: "跟踪共识修订、同行评议与成果证据" }
 ];
+
+// Initial public view of the project requested for display by the administrator.
+window.PUBLISHED_PROJECTS = [{
+  id: "WP03-06",
+  parentId: "WP03",
+  name: "药品短缺上报记录的信号验证",
+  status: "doing",
+  owner: "黄涛",
+  due: "2027-01-31",
+  progress: "1. 标化IQVIA药品名称，通过Molecule list和NFC3，确定药品的标化通用名\n2. 标化药品短缺上报记录，通过产品名称、生产厂家、剂型等，确定药品的标化通用名",
+  nextAction: "1.统计分析：药品短缺上报和药品采购量之间的关系",
+  updatedOn: "2026-12-03"
+}];

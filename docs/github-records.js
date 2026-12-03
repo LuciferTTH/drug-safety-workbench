@@ -7,13 +7,25 @@ window.GitHubRecords = (() => {
   const submissionsRepository = owner + "/drug-safety-workbench-submissions";
   const submissionsApi = server + "/repos/" + submissionsRepository;
   const submissionsUrl = "https://github.com/" + submissionsRepository;
-  const submissionForm = submissionsUrl + "/issues/new?template=project-submission.yml";
+  const publicApi = "https://drug-safety-workbench-api.petitejoy8.chatgpt.site/api/";
+  const receiptPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
   const branch = "main";
   const file = "project-records.json";
   const api = server + "/repos/" + repository;
   const contents = api + "/contents/" + file;
   const recordUrl = "https://github.com/" + repository + "/blob/" + branch + "/" + file;
   const maxBytes = 1_000_000;
+
+  const submissionKey = entry => entry.receipt || String(entry.number);
+
+  function decodeFile(file, limit = maxBytes) {
+    if (file.encoding !== "base64" || typeof file.content !== "string" || file.size > limit) {
+      throw new Error("GitHub 上的记录文件格式有误。");
+    }
+    const bytes = Uint8Array.from(atob(file.content), character => character.charCodeAt(0));
+    if (bytes.length > limit) throw new Error("GitHub 上的记录文件过大。");
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  }
 
   async function request(token, url, method = "GET", body) {
     const headers = {
@@ -53,13 +65,13 @@ window.GitHubRecords = (() => {
       throw new Error("GitHub 记录文件无法读取，请检查文件格式和大小。");
     }
     try {
-      const bytes = Uint8Array.from(atob(data.content), character => character.charCodeAt(0));
-      const body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+      const body = decodeFile(data);
       if (body.version !== 1 || !Array.isArray(body.items)) throw new Error("Invalid records");
       const reviews = body.reviews ?? [];
-      if (!Array.isArray(reviews) || reviews.some(review => !review || !Number.isSafeInteger(review.number) ||
-          review.number < 1 || !["approved", "returned"].includes(review.status)) ||
-          new Set(reviews.map(review => review.number)).size !== reviews.length) throw new Error("Invalid reviews");
+      if (!Array.isArray(reviews) || reviews.some(review => !review || !["approved", "returned"].includes(review.status) ||
+          (review.receipt ? !receiptPattern.test(review.receipt) || review.number != null
+            : !Number.isSafeInteger(review.number) || review.number < 1)) ||
+          new Set(reviews.map(submissionKey)).size !== reviews.length) throw new Error("Invalid reviews");
       return { sha: data.sha, records: body.items, reviews };
     } catch {
       throw new Error("GitHub 记录文件的 JSON 格式有误，请检查该文件的提交记录。");
@@ -88,9 +100,7 @@ window.GitHubRecords = (() => {
     return result.content.sha;
   }
 
-  async function listSubmissions(token) {
-    const metadata = await request(token, submissionsApi);
-    if (metadata.private !== true) throw new Error("请将项目待审仓库设置为私有。");
+  async function listIssues(token) {
     const issues = [];
     for (let page = 1; ; page += 1) {
       const batch = await request(token, submissionsApi + "/issues?state=open&sort=created&direction=asc&per_page=100&page=" + page);
@@ -100,8 +110,49 @@ window.GitHubRecords = (() => {
     }
   }
 
-  function readSubmission(token, number) {
-    return request(token, submissionsApi + "/issues/" + number);
+  function inboxRecord(file, receipt) {
+    const record = decodeFile(file, 16384);
+    if (record.version !== 1 || record.receipt !== receipt || !record.fields || typeof file.sha !== "string") {
+      throw new Error("待审提交文件格式有误。");
+    }
+    return { ...record, sha: file.sha, title: record.fields.name, html_url:
+      submissionsUrl + "/blob/" + branch + "/submissions/" + receipt + ".json" };
+  }
+
+  async function listInbox(token, reviews) {
+    const root = await request(token, submissionsApi + "/git/trees/" + branch);
+    const folder = root.tree?.find(entry => entry.type === "tree" && entry.path === "submissions");
+    if (!folder) return [];
+    const directory = await request(token, submissionsApi + "/git/trees/" + folder.sha);
+    if (!Array.isArray(directory.tree) || directory.truncated) throw new Error("无法完整读取待审提交列表。");
+    const reviewed = new Set(reviews.map(submissionKey));
+    const pending = directory.tree
+      .filter(entry => entry.type === "blob" && entry.path.endsWith(".json"))
+      .map(entry => ({ receipt: entry.path.slice(0, -5), sha: entry.sha }))
+      .filter(entry => receiptPattern.test(entry.receipt) && !reviewed.has(entry.receipt));
+    const records = [];
+    for (let offset = 0; offset < pending.length; offset += 8) {
+      const files = await Promise.all(pending.slice(offset, offset + 8).map(async entry => {
+        const file = await request(token, submissionsApi + "/git/blobs/" + entry.sha);
+        return inboxRecord(file, entry.receipt);
+      }));
+      records.push(...files);
+    }
+    return records;
+  }
+
+  async function listSubmissions(token, reviews) {
+    const metadata = await request(token, submissionsApi);
+    if (metadata.private !== true) throw new Error("请将项目待审仓库设置为私有。");
+    const entries = (await Promise.all([listInbox(token, reviews), listIssues(token)])).flat();
+    return entries.sort((left, right) => String(left.submittedAt || left.created_at || "")
+      .localeCompare(String(right.submittedAt || right.created_at || "")));
+  }
+
+  async function readSubmission(token, entry) {
+    if (!entry.receipt) return request(token, submissionsApi + "/issues/" + entry.number);
+    const file = await request(token, submissionsApi + "/contents/submissions/" + entry.receipt + ".json?ref=" + branch);
+    return inboxRecord(file, entry.receipt);
   }
 
   function closeSubmission(token, number, approved) {
@@ -110,6 +161,26 @@ window.GitHubRecords = (() => {
     });
   }
 
-  return { repository, recordUrl, submissionsUrl, submissionForm, connect, read, save,
-    listSubmissions, readSubmission, closeSubmission };
+  async function publicRequest(path, payload) {
+    let response;
+    try {
+      response = await fetch(publicApi + path, {
+        method: payload ? "POST" : "GET",
+        headers: payload ? { "Content-Type": "application/json" } : undefined,
+        body: payload && JSON.stringify(payload),
+        cache: "no-store", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(25000)
+      });
+    } catch {
+      throw new Error("暂时无法连接项目服务，请检查网络后重试。");
+    }
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.message || "项目服务暂时无法处理请求。");
+    return data;
+  }
+
+  const readPublished = () => publicRequest("projects");
+  const sendSubmission = payload => publicRequest("submissions", payload);
+
+  return { repository, recordUrl, connect, read, save, submissionKey,
+    listSubmissions, readSubmission, closeSubmission, readPublished, sendSubmission };
 })();

@@ -20,22 +20,27 @@ window.ProjectPortfolio = (() => {
     { label: "受阻", statuses: ["blocked"] },
     { label: "已关闭", statuses: ["done", "cancelled"] }
   ];
-  const groupsOpen = new Set(["WP01"]);
+  const groupsOpen = new Set(["WP01", "WP03"]);
   const filter = { query: "", status: "", parent: "" };
   const editDialog = document.getElementById("project-editor");
   const notionDialog = document.getElementById("notion-dialog");
   const githubDialog = document.getElementById("github-dialog");
   const submissionDialog = document.getElementById("submission-dialog");
+  const guestDialog = document.getElementById("guest-submission-dialog");
   const main = document.getElementById("main");
   const escape = value => String(value ?? "").replace(/[&<>"']/g, char => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
   })[char]);
   const empty = { owner: "", status: "unknown", due: "", progress: "", nextAction: "", evidence: "", updatedOn: "" };
-  const baseline = exchange.projectRecords([], window.RESEARCH_PLAN, parents);
-  let items = baseline;
+  const knownPublic = window.PUBLISHED_PROJECTS || [];
+  let publicItems = exchange.projectRecords(knownPublic, window.RESEARCH_PLAN, parents, { publicView: true });
+  let items = publicItems;
   let connection = null;
   let legacyRows = null;
   let busy = false;
+  let submitting = false;
+  let guestReceipt;
+  let lastGuestPayload;
   let submissions = [];
   let view = "hierarchy";
   let year = Number(spec.annualPlan[0].year);
@@ -68,6 +73,21 @@ window.ProjectPortfolio = (() => {
     items = exchange.projectRecords(snapshot.records, window.RESEARCH_PLAN, parents);
     connection = { token, sha: snapshot.sha, reviews: snapshot.reviews };
     legacyRows = readLegacyChanges();
+  }
+
+  async function refreshPublished() {
+    try {
+      const { items: published } = await github.readPublished();
+      if (!Array.isArray(published)) return;
+      const visible = published.some(item => item.id === "WP03-06") ? published : [...knownPublic, ...published];
+      publicItems = exchange.projectRecords(visible, window.RESEARCH_PLAN, parents, { publicView: true });
+      if (!connection) {
+        items = publicItems;
+        update();
+      }
+    } catch {
+      // A temporary service outage leaves the last available public items on screen.
+    }
   }
 
   async function commit(next, expectedSha, reviews = connection?.reviews) {
@@ -244,8 +264,8 @@ window.ProjectPortfolio = (() => {
     const filtered = selection(date);
     document.getElementById("github-status").textContent = connection
       ? "项目记录已连接到 GitHub 私有仓库"
-      : "当前显示标书计划。连接 GitHub 后可读取和编辑项目记录。";
-    main.querySelector("[data-open-github]").textContent = connection ? "GitHub 已连接" : "连接 GitHub";
+      : "当前显示标书计划和已公开的项目记录。";
+    main.querySelector("[data-open-github]").textContent = connection ? "管理员已连接" : "管理员入口";
     main.querySelector("[data-migrate-legacy]").hidden = !legacyRows;
     main.querySelector("[data-review-submissions]").hidden = !connection;
     main.querySelector(".portfolio-heading [data-add-project]").hidden = !connection;
@@ -266,11 +286,11 @@ window.ProjectPortfolio = (() => {
       <div class="page-heading portfolio-heading">
         <div><h1>项目管理</h1><p class="lead">${parents.size} 个研究部分 · 2026–2030 年标书计划</p></div>
         <div class="button-row">
-          <a class="button" href="${github.submissionForm}" target="_blank" rel="noopener noreferrer">提交项目信息</a>
+          <button type="button" class="button primary" data-open-guest>提交项目信息</button>
           <button type="button" class="button" data-open-github>连接 GitHub</button>
           <button type="button" class="button" data-review-submissions hidden>审核项目提交</button>
           <button type="button" class="button" data-open-notion>Notion 接入</button>
-          <button type="button" class="button primary" data-add-project="">新增子项目</button>
+          <button type="button" class="button" data-add-project="">新增子项目</button>
         </div>
       </div>
       <div class="project-base-note">
@@ -310,7 +330,7 @@ window.ProjectPortfolio = (() => {
   function openGitHub() {
     githubDialog.innerHTML = `
       <form id="github-connect-form">
-        <h2 id="github-dialog-title">${connection ? "GitHub 项目记录" : "连接 GitHub"}</h2>
+        <h2 id="github-dialog-title">${connection ? "GitHub 项目记录" : "管理员连接 GitHub"}</h2>
         <p>项目记录由 GitHub 私有仓库保存。</p>
         <p><a href="${github.recordUrl}" target="_blank" rel="noopener noreferrer">打开 ${github.repository}</a></p>
         ${connection ? "" : `<label for="github-token">GitHub 细粒度令牌
@@ -352,28 +372,108 @@ window.ProjectPortfolio = (() => {
     }
   }
 
+  function openGuest(item) {
+    guestReceipt = crypto.randomUUID();
+    lastGuestPayload = null;
+    guestDialog.innerHTML = `
+      <form id="guest-submission-form">
+        <h2 id="guest-submission-title">提交项目信息</h2>
+        <p>提交后进入待审核区。通过审核的项目信息将在公开工作台显示。</p>
+        <div class="form-grid">
+          <label class="full">子项目名称<input name="name" required maxlength="110" value="${escape(item?.name)}"></label>
+          <label>所属研究部分<select name="parentId" required>
+            <option value="">请选择</option>
+            ${Array.from(parents.values()).map(parent => `
+              <option value="${parent.id}" ${parent.id === (item?.parentId || filter.parent) ? "selected" : ""}>${escape(parent.name)}</option>`).join("")}
+          </select></label>
+          <label>已有子项目编号（更新时填写）
+            <input name="existingId" placeholder="例如 WP03-06" pattern="WP0[1-5]-[0-9]{2,4}" maxlength="9" value="${escape(item?.id)}">
+          </label>
+          <label class="full">项目情况<textarea name="progress" required rows="4" maxlength="1200"></textarea></label>
+        </div>
+        <details class="import-entry">
+          <summary>补充项目进度、负责人和目标日期</summary>
+          <div class="form-grid">
+            <label>状态<select name="status"><option value="">沿用现有状态或待安排</option>
+              ${exchange.statuses.map(([key, label]) => `<option value="${key}">${label}</option>`).join("")}
+            </select></label>
+            <label>负责人<input name="owner" maxlength="60"></label>
+            <label>目标日期<input name="due" type="date"></label>
+            <label>下一步<input name="nextAction" maxlength="500"></label>
+            <label class="full">预期交付物<textarea name="deliverable" rows="2" maxlength="250"></textarea></label>
+            <label class="full">验收或阻塞依据（仅管理员查看）
+              <textarea name="evidence" rows="2" maxlength="1000"></textarea></label>
+          </div>
+        </details>
+        <input name="website" hidden tabindex="-1" autocomplete="off">
+        <p id="guest-submission-error" class="error-message" role="alert" tabindex="-1"></p>
+        <div class="button-row">
+          <button type="button" class="button" data-close-guest>取消</button>
+          <button type="submit" class="button primary">提交审核</button>
+        </div>
+      </form>`;
+    guestDialog.showModal();
+  }
+
+  async function sendGuest(form) {
+    if (submitting) return;
+    const payload = Object.fromEntries(new FormData(form));
+    payload.existingId = payload.existingId.trim().toUpperCase();
+    const key = JSON.stringify(payload);
+    if (lastGuestPayload && lastGuestPayload !== key) guestReceipt = crypto.randomUUID();
+    lastGuestPayload = key;
+    const button = form.querySelector('button[type="submit"]');
+    const errorField = document.getElementById("guest-submission-error");
+    submitting = true;
+    button.disabled = true;
+    button.textContent = "正在提交…";
+    errorField.textContent = "";
+    try {
+      const result = await github.sendSubmission({ ...payload, receipt: guestReceipt });
+      if (result.receipt !== guestReceipt) throw new Error("尚未确认送达。请保留表单并重试。");
+      guestDialog.innerHTML = `<h2 id="guest-submission-title" tabindex="-1">已提交，等待审核</h2>
+        <p>管理员审核通过后，工作台会显示项目内容。</p>
+        <p class="field-help">提交编号 ${escape(result.receipt)}</p>
+        <div class="button-row"><button type="button" class="button primary" data-close-guest>完成</button></div>`;
+      document.getElementById("guest-submission-title").focus();
+    } catch (error) {
+      errorField.textContent = error.message;
+      errorField.focus();
+    } finally {
+      submitting = false;
+      button.disabled = false;
+      button.textContent = "提交审核";
+    }
+  }
+
+  function draftFrom(entry) {
+    return entry.receipt ? exchange.submissionDraft(entry, parents) : exchange.submissionFields(entry.body, parents);
+  }
+
   function showSubmissions(message = "") {
-    const cards = submissions.map(issue => {
-      const decision = connection.reviews.find(item => item.number === issue.number);
+    const cards = submissions.map(entry => {
+      const key = github.submissionKey(entry);
+      const decision = connection.reviews.find(item => github.submissionKey(item) === key);
       let draft;
       let errorMessage = "";
-      try { draft = exchange.submissionFields(issue.body, parents); }
+      try { draft = draftFrom(entry); }
       catch (error) { errorMessage = error.message; }
       const fields = draft ? [
         ["研究部分", parents.get(draft.parentId).name], ["已有子项目编号", draft.existingId],
-        ...exchange.columns.filter(([, key]) => ["name", "owner", "due", "progress", "nextAction", "deliverable"].includes(key))
+        ["状态", draft.changesStatus ? labels.get(draft.fields.status) : ""],
+        ...exchange.columns.filter(([, key]) => ["name", "owner", "due", "progress", "nextAction", "deliverable", "evidence"].includes(key))
           .map(([label, key]) => [label, draft.fields[key]])
       ].filter(([, value]) => value) : [];
       return `<details class="import-entry" ${submissions.length <= 3 ? "open" : ""}>
-        <summary><span class="project-id">#${issue.number}</span> ${escape(issue.title)}
-          <small>${escape(issue.user?.login)}</small></summary>
+        <summary><span class="project-id">${entry.receipt ? escape(entry.receipt.slice(0, 8)) : "#" + entry.number}</span> ${escape(entry.title)}
+          <small>${escape(entry.receipt ? "网站访客 · " + (entry.submittedAt || "").slice(0, 10) : entry.user?.login)}</small></summary>
         <dl>${fields.map(([label, value]) => `<dt>${label}</dt><dd>${escape(value)}</dd>`).join("")}</dl>
         ${errorMessage ? `<p class="field-help">${escape(errorMessage)}</p>` : ""}
         <div class="button-row">
-          <a class="text-button" href="${github.submissionsUrl}/issues/${issue.number}" target="_blank" rel="noopener noreferrer">查看 GitHub 提交</a>
-          ${decision ? `<button type="button" class="button" data-review-number="${issue.number}">完成结案</button>` : `
-            <button type="button" class="button" data-review-number="${issue.number}" data-review-choice="returned">退回</button>
-            <button type="button" class="button primary" data-review-number="${issue.number}" data-review-choice="approved" ${draft ? "" : "disabled"}>通过并保存到 GitHub</button>`}
+          <a class="text-button" href="${escape(entry.html_url)}" target="_blank" rel="noopener noreferrer">查看原提交</a>
+          ${decision ? `<button type="button" class="button" data-review-key="${escape(key)}">完成结案</button>` : `
+            <button type="button" class="button" data-review-key="${escape(key)}" data-review-choice="returned">退回</button>
+            <button type="button" class="button primary" data-review-key="${escape(key)}" data-review-choice="approved" ${draft ? "" : "disabled"}>通过并发布</button>`}
         </div>
       </details>`;
     }).join("");
@@ -390,7 +490,7 @@ window.ProjectPortfolio = (() => {
     if (busy || !connection) return;
     busy = true;
     try {
-      submissions = await github.listSubmissions(connection.token);
+      submissions = await github.listSubmissions(connection.token, connection.reviews);
       showSubmissions();
     } catch (error) {
       showSubmissions(error.message);
@@ -407,37 +507,40 @@ window.ProjectPortfolio = (() => {
     loadSubmissions();
   }
 
-  async function reviewSubmission(number, choice) {
+  async function reviewSubmission(key, choice) {
     if (busy || !connection) return;
-    const original = submissions.find(issue => issue.number === number);
+    const original = submissions.find(entry => github.submissionKey(entry) === key);
     if (!original) return;
     busy = true;
     const status = document.getElementById("submission-feedback");
     status.textContent = "正在提交审核结果…";
     try {
       const { token, sha, reviews } = connection;
-      let decision = reviews.find(review => review.number === number);
-      const latest = await github.readSubmission(token, number);
-      if (latest.state !== "open") {
-        submissions = submissions.filter(issue => issue.number !== number);
+      let decision = reviews.find(review => github.submissionKey(review) === key);
+      const latest = await github.readSubmission(token, original);
+      if (!original.receipt && latest.state !== "open") {
+        submissions = submissions.filter(entry => github.submissionKey(entry) !== key);
         showSubmissions("该提交已在 GitHub 结案。");
         return;
       }
-      if (!decision && (latest.body !== original.body || latest.updated_at !== original.updated_at)) {
-        submissions = submissions.map(issue => issue.number === number ? latest : issue);
+      const changed = original.receipt ? latest.sha !== original.sha
+        : latest.body !== original.body || latest.updated_at !== original.updated_at;
+      if (!decision && changed) {
+        submissions = submissions.map(entry => github.submissionKey(entry) === key ? latest : entry);
         showSubmissions("提交人已更新内容，请查看新版本后审核。");
         return;
       }
       if (!decision) {
         if (!["approved", "returned"].includes(choice)) throw new Error("请选择通过或退回。");
-        decision = { number, status: choice };
+        decision = { ...(original.receipt ? { receipt: original.receipt } : { number: original.number }), status: choice };
         let next = items;
         if (choice === "approved") {
-          const draft = exchange.submissionFields(latest.body, parents);
+          const draft = draftFrom(latest);
           const existing = items.find(item => item.id === draft.existingId);
           if (draft.existingId && !existing) throw new Error("正式项目库中找不到该子项目编号。");
-          const changes = Object.fromEntries(["owner", "due", "progress", "nextAction", "deliverable"]
+          const changes = Object.fromEntries(["owner", "due", "progress", "nextAction", "deliverable", "evidence"]
             .filter(key => draft.fields[key]).map(key => [key, draft.fields[key]]));
+          if (draft.changesStatus) changes.status = draft.fields.status;
           const record = existing
             ? { ...existing, ...exchange.cleanFields({ ...existing, ...changes }), updatedOn: exchange.today() }
             : { ...draft.fields, id: nextProjectId(draft.parentId), parentId: draft.parentId,
@@ -447,15 +550,16 @@ window.ProjectPortfolio = (() => {
         }
         await commit(next, sha, [...reviews, decision]);
         update();
+        if (choice === "approved") refreshPublished();
       }
-      await github.closeSubmission(token, number, decision.status === "approved");
-      submissions = submissions.filter(issue => issue.number !== number);
+      if (!original.receipt) await github.closeSubmission(token, original.number, decision.status === "approved");
+      submissions = submissions.filter(entry => github.submissionKey(entry) !== key);
       const message = decision.status === "approved"
         ? "已通过，正式项目编号为 " + decision.projectId + "。" : "已退回该提交。";
       showSubmissions(message);
       notify(message);
     } catch (error) {
-      const saved = connection.reviews.some(review => review.number === number);
+      const saved = connection.reviews.some(review => github.submissionKey(review) === key);
       showSubmissions(saved ? "审核结果已保存，可以重试结案。" + error.message : error.message);
     } finally {
       busy = false;
@@ -463,7 +567,22 @@ window.ProjectPortfolio = (() => {
   }
 
   function renderEditor(item, parentId) {
-    if (!connection) { openGitHub(); return; }
+    if (!connection) {
+      const details = [["负责人", item.owner], ["目标日期", item.due], ["项目情况", item.progress],
+        ["下一步", item.nextAction || item.suggestedNext], ["预期交付物", item.deliverable]]
+        .filter(([, value]) => value);
+      editDialog.innerHTML = `<h2 id="project-editor-title">${escape(item.name)}</h2>
+        <p class="field-help">${item.id} · ${escape(parents.get(item.parentId).name)} ${badge(item)}</p>
+        ${details.length ? `<div class="import-entry"><dl>
+          ${details.map(([label, value]) => `<dt>${label}</dt><dd>${escape(value)}</dd>`).join("")}
+        </dl></div>` : ""}
+        <div class="button-row">
+          <button type="button" class="button" data-close-editor>关闭</button>
+          <button type="button" class="button primary" data-submit-update="${item.id}">提交项目更新</button>
+        </div>`;
+      editDialog.showModal();
+      return;
+    }
     editId = item?.id || null;
     editSnapshot = connection.sha;
     const data = { ...empty, ...item };
@@ -712,6 +831,7 @@ window.ProjectPortfolio = (() => {
     const action = event.target.closest("button");
     if (!action) return;
     if (action.hasAttribute("data-open-github")) openGitHub();
+    if (action.hasAttribute("data-open-guest")) openGuest();
     if (action.hasAttribute("data-review-submissions")) openSubmissions();
     if (action.hasAttribute("data-migrate-legacy") && legacyRows) openNotion(legacyRows);
     if (action.hasAttribute("data-add-project")) renderEditor(null, action.dataset.addProject);
@@ -745,6 +865,15 @@ window.ProjectPortfolio = (() => {
     saveEditor(event.target);
   });
   editDialog.addEventListener("click", event => {
+    const guestUpdate = event.target.closest("[data-submit-update]");
+    if (guestUpdate) {
+      const item = items.find(row => row.id === guestUpdate.dataset.submitUpdate);
+      if (item) {
+        editDialog.close();
+        openGuest(item);
+      }
+      return;
+    }
     if (!event.target.closest("[data-close-editor], [data-flow-demo]")) return;
     if (busy) event.preventDefault();
     else editDialog.close();
@@ -774,7 +903,7 @@ window.ProjectPortfolio = (() => {
     if (event.target.closest("[data-refresh-github]") && connection) fetchGitHub(connection.token, false);
     if (event.target.closest("[data-disconnect-github]")) {
       connection = null;
-      items = baseline;
+      items = publicItems;
       legacyRows = null;
       githubDialog.close();
       update();
@@ -786,12 +915,23 @@ window.ProjectPortfolio = (() => {
     if (busy) return;
     if (event.target.closest("[data-close-submissions]")) submissionDialog.close();
     if (event.target.closest("[data-reload-submissions]")) loadSubmissions();
-    const review = event.target.closest("[data-review-number]");
-    if (review && !review.disabled) reviewSubmission(Number(review.dataset.reviewNumber), review.dataset.reviewChoice);
+    const review = event.target.closest("[data-review-key]");
+    if (review && !review.disabled) reviewSubmission(review.dataset.reviewKey, review.dataset.reviewChoice);
+  });
+  guestDialog.addEventListener("submit", event => {
+    event.preventDefault();
+    sendGuest(event.target);
+  });
+  guestDialog.addEventListener("click", event => {
+    if (!submitting && event.target.closest("[data-close-guest]")) guestDialog.close();
+  });
+  guestDialog.addEventListener("cancel", event => {
+    if (submitting) event.preventDefault();
   });
   for (const dialog of [editDialog, notionDialog, githubDialog, submissionDialog]) {
     dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
   }
 
+  refreshPublished();
   return { render, update };
 })();

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f8fa">
+  <title>药品安全研究协同工作台 · 交互原型</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="proposal.js"></script>
+  <script defer src="research-plan.js"></script>
+  <script defer src="project-exchange.js"></script>
+  <script defer src="portfolio.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">跳到主要内容</a>
+  <header class="app-header">
+    <div class="workspace-top">
+      <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true">DS</span><span>药品安全研究工作台</span></a>
+      <a href="requirements.html" class="source-link">需求与标书依据</a>
+    </div>
+    <nav class="main-nav" aria-label="主导航">
+      <a class="nav-item" href="#overview" data-nav="overview">项目管理</a>
+      <a class="nav-item" href="#task" data-nav="task">任务演示</a>
+      <a class="nav-item" href="#intake" data-nav="intake">数据接入</a>
+      <a class="nav-item" href="#review" data-nav="review">成果审核</a>
+    </nav>
+  </header>
+  <div class="workspace">
+      <div class="prototype-banner" id="demo-controls" hidden>
+        <span>流程演示使用虚构的任务、机构和材料。</span>
+        <label class="role-picker" for="role">演示身份
+          <select id="role" name="demo-role" aria-label="演示身份">
+            <option value="submitter">提交人（示例）</option>
+            <option value="reviewer">审核人（示例）</option>
+            <option value="observer">只读访客（示例）</option>
+          </select>
+        </label>
+        <button class="text-button" id="reset-demo">重置演示</button>
+      </div>
+      <main id="main" tabindex="-1"></main>
+      <footer class="site-footer"><span>工作台 v0.2.2</span><a href="requirements.html#scope">标书正文 v2.4</a></footer>
+  </div>
+  <div id="status-message" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+  <dialog id="reset-dialog">
+    <h2>重置本地演示？</h2>
+    <p>将清除本原型中的示例提交、审核与操作记录，恢复初始演示状态。</p>
+    <div class="button-row"><button class="button" id="cancel-reset">取消</button><button class="button danger" id="confirm-reset">重置示例记录</button></div>
+  </dialog>
+  <dialog id="task-dialog">
+    <form id="task-form">
+      <div class="eyebrow">任务分派 · 仅作流程演示</div>
+      <h2>配置示例接入任务</h2>
+      <label for="task-title">任务名称<input id="task-title" name="task-title" maxlength="100" required autocomplete="off"></label>
+      <label for="task-owner">演示负责人<input id="task-owner" name="task-owner" maxlength="50" required autocomplete="off"></label>
+      <label for="task-due">目标日期（可留空）<input id="task-due" name="task-due" type="date"></label>
+      <p class="field-help">未填日期显示“待确定”。此处不设定或更改正式项目分工。</p>
+      <div class="button-row"><button type="button" class="button" id="cancel-task">取消</button><button class="button primary" type="submit">保存示例任务</button></div>
+    </form>
+  </dialog>
+  <dialog id="project-editor" class="wide-dialog" aria-labelledby="project-editor-title"></dialog>
+  <dialog id="notion-dialog" class="wide-dialog" aria-labelledby="notion-dialog-title"></dialog>
+</body>
+</html>

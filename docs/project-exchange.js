@@ -1,0 +1,216 @@
+"use strict";
+
+window.ProjectExchange = (() => {
+  const columns = [
+    ["子项目", "name"],
+    ["子项目编号", "id"],
+    ["父项目编号", "parentId"],
+    ["所属研究部分", "parentName"],
+    ["状态", "status"],
+    ["负责人", "owner"],
+    ["目标日期", "due"],
+    ["实质进展", "progress"],
+    ["下一步", "nextAction"],
+    ["验收或阻塞依据", "evidence"],
+    ["预期交付物", "deliverable"],
+    ["标书定位", "reference"],
+    ["更新日期", "updatedOn"]
+  ];
+  const requiredColumns = ["子项目", "子项目编号", "父项目编号"];
+  const statuses = [
+    ["unknown", "待核实"],
+    ["todo", "未启动"],
+    ["doing", "进行中"],
+    ["review", "待验收"],
+    ["blocked", "受阻"],
+    ["done", "已验收"],
+    ["cancelled", "已取消"]
+  ];
+  const editableFields = ["owner", "status", "due", "progress", "nextAction", "evidence"];
+  const fieldLengths = {
+    name: 110, deliverable: 250, owner: 60, progress: 1200, nextAction: 500, evidence: 1000
+  };
+  const itemIdPattern = /^WP0[1-5]-\d{2,4}$/;
+  const dateFormat = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit"
+  });
+
+  function today() {
+    const parts = Object.fromEntries(dateFormat.formatToParts().map(part => [part.type, part.value]));
+    return parts.year + "-" + parts.month + "-" + parts.day;
+  }
+
+  function dateValue(value) {
+    const standard = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    const notion = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value);
+    const iso = standard ? value : notion
+      ? notion[3] + "-" + notion[1].padStart(2, "0") + "-" + notion[2].padStart(2, "0")
+      : "";
+    if (!iso) return "";
+    const date = new Date(iso + "T00:00:00Z");
+    return Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== iso ? "" : iso;
+  }
+
+  function csvDate(iso) {
+    if (!iso) return "";
+    const [year, month, day] = iso.split("-");
+    return [month, day, year].join("/");
+  }
+
+  function cleanFields(input) {
+    const values = {};
+    for (const [key, limit] of Object.entries(fieldLengths)) {
+      values[key] = String(input[key] ?? "").trim();
+      if (values[key].length > limit) {
+        throw new Error(columns.find(([, field]) => field === key)[0] + "超过 " + limit + " 个字。");
+      }
+    }
+    if (!values.name) throw new Error("请填写子项目名称。");
+    values.status = input.status || "unknown";
+    if (!statuses.some(([key]) => key === values.status)) throw new Error("状态不在工作台支持的范围内。");
+    values.due = dateValue(input.due || "");
+    if (input.due && !values.due) throw new Error("目标日期无效，请使用 YYYY-MM-DD 或 MM/DD/YYYY。");
+    if (values.status === "done" && !values.evidence) throw new Error("选择「已验收」时，请填写验收依据。");
+    if (values.status === "blocked" && !values.nextAction) throw new Error("选择「受阻」时，请填写解阻的下一步。");
+    return values;
+  }
+
+  function csvCell(value) {
+    let cell = String(value ?? "");
+    // Spreadsheet clients must open formula-like text as text.
+    if (/^\s*[=+\-@]|^[\t\r\n]|^'/.test(cell)) cell = "'" + cell;
+    return '"' + cell.replaceAll('"', '""') + '"';
+  }
+
+  function exportCsv(items, parents) {
+    const labels = new Map(statuses);
+    const lines = [columns.map(([label]) => csvCell(label)).join(",")];
+    for (const item of items) {
+      const row = {
+        ...item,
+        parentName: parents.get(item.parentId)?.name,
+        status: labels.get(item.status),
+        due: csvDate(item.due),
+        updatedOn: csvDate(item.updatedOn)
+      };
+      lines.push(columns.map(([, key]) => csvCell(row[key])).join(","));
+    }
+    return "\uFEFF" + lines.join("\r\n") + "\r\n";
+  }
+
+  function parseCsv(content) {
+    const input = content.replace(/^\uFEFF/, "");
+    const rows = [];
+    let row = [];
+    let cell = "";
+    let quoted = false;
+    let closedQuote = false;
+    const addCell = () => {
+      row.push(cell);
+      cell = "";
+      closedQuote = false;
+    };
+    const addRow = () => {
+      addCell();
+      if (row.some(value => value.trim() !== "")) rows.push(row);
+      row = [];
+    };
+
+    for (let i = 0; i < input.length; i += 1) {
+      const char = input[i];
+      if (quoted) {
+        if (char !== '"') cell += char;
+        else if (input[i + 1] === '"') {
+          cell += '"';
+          i += 1;
+        } else {
+          quoted = false;
+          closedQuote = true;
+        }
+      } else if (char === ",") {
+        addCell();
+      } else if (char === "\r" || char === "\n") {
+        if (char === "\r" && input[i + 1] === "\n") i += 1;
+        addRow();
+      } else if (char === '"' && !cell && !closedQuote) {
+        quoted = true;
+      } else {
+        if (closedQuote || char === '"') throw new Error("CSV 引号格式有误，请从工作台或 Notion 重新导出。");
+        cell += char;
+      }
+    }
+    if (quoted) throw new Error("CSV 中有未闭合的引号。");
+    if (row.length || cell || closedQuote) addRow();
+    const headers = (rows.shift() || []).map(value => value.trim());
+    if (!requiredColumns.every(key => headers.includes(key))) {
+      throw new Error("CSV 需要包含「子项目」「子项目编号」「父项目编号」三列。");
+    }
+    if (new Set(headers).size !== headers.length) throw new Error("CSV 表头含有重复列名。");
+    if (rows.some(values => values.length !== headers.length)) throw new Error("CSV 各行列数须与表头一致。");
+    return rows.map(values => Object.fromEntries(headers.map((key, index) => [key, values[index]])));
+  }
+
+  function itemFromRow(row, current, parents) {
+    const id = String(row["子项目编号"] ?? "").trim();
+    const parentId = String(row["父项目编号"] ?? "").trim();
+    if (!itemIdPattern.test(id) || !parents.has(parentId) || !id.startsWith(parentId + "-")) {
+      throw new Error("编号与所属研究部分不匹配，请使用如 WP02-03 的编号。");
+    }
+    const candidate = { ...current };
+    const keys = ["name", "deliverable", ...editableFields];
+    for (const [label, key] of columns) {
+      if (!keys.includes(key) || !Object.hasOwn(row, label)) continue;
+      // Titles, deliverables and source locators from the proposal stay fixed.
+      if (current?.origin === "proposal" && (key === "name" || key === "deliverable")) continue;
+      const raw = String(row[label] ?? "");
+      const value = /^'(?:\s*[=+\-@]|[\t\r\n]|')/.test(raw) ? raw.slice(1) : raw;
+      if (key === "status") {
+        const label = value.trim();
+        const status = statuses.find(([, text]) => text === label);
+        if (label && !status) throw new Error("状态「" + label + "」未映射，请使用工作台的状态名称。");
+        candidate.status = status?.[0] || "unknown";
+      } else {
+        candidate[key] = value.trim();
+      }
+    }
+    return {
+      years: [],
+      ...candidate,
+      ...cleanFields(candidate),
+      id,
+      parentId,
+      origin: current?.origin || "notion",
+      updatedOn: today()
+    };
+  }
+
+  function prepareImport(rows, items, parents) {
+    if (!Array.isArray(rows) || rows.length > 500) throw new Error("每次最多预览 500 条子项目记录。");
+    const currentItems = new Map(items.map(item => [item.id, item]));
+    const counts = new Map();
+    for (const row of rows) {
+      const id = String(row["子项目编号"] ?? "").trim();
+      counts.set(id, (counts.get(id) || 0) + 1);
+    }
+    const changes = [];
+    const errors = [];
+    let unchanged = 0;
+    for (const [index, row] of rows.entries()) {
+      const id = String(row["子项目编号"] ?? "").trim();
+      try {
+        if (id && counts.get(id) > 1) throw new Error("同一批次内编号重复。");
+        const previous = currentItems.get(id);
+        const next = itemFromRow(row, previous, parents);
+        const fields = ["name", "deliverable", ...editableFields];
+        const updated = fields.filter(key => previous?.[key] !== next[key]);
+        if (previous && !updated.length) unchanged += 1;
+        else changes.push({ previous, next, fields: updated });
+      } catch (error) {
+        errors.push({ row: index + 1, id, message: error.message });
+      }
+    }
+    return { changes, errors, unchanged };
+  }
+
+  return { columns, statuses, editableFields, itemIdPattern, today, dateValue, cleanFields, exportCsv, parseCsv, prepareImport };
+})();

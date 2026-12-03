@@ -1,25 +1,19 @@
 "use strict";
 (function () {
   var spec = window.PROPOSAL_SPEC;
-  var storageKey = "drug-safety-prototype-v01";
   var esc = function (v) { return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); };
   var clone = function (v) { return JSON.parse(JSON.stringify(v)); };
   var main = document.getElementById("main");
   var noticeTimer;
   var role = "submitter";
   var route = "overview";
-  var state;
+  var state = initialState();
   function emptyDraft() {
     return { org: "示例医院A（虚构）", dataset: "", source: "traditional", periodStart: "", periodEnd: "", dictionary: "", mapping: "", quality: "", use: "", domains: [], materials: false, checkMap: false, checkQuality: false, checkScope: false };
   }
   function initialState() {
     return { schema: 1, task: { title: "登记示例医院的数据目录与CDM映射材料", owner: "示例提交人", due: "", execution: "未启动" }, draft: emptyDraft(), editing: true, submissions: [], activeVersion: null, events: [{ text: "初始化虚构的数据接入任务", actor: "系统演示", time: new Date().toISOString() }] };
   }
-  try {
-    var saved = JSON.parse(sessionStorage.getItem(storageKey));
-    state = saved && saved.schema === 1 && Array.isArray(saved.submissions) && saved.task && saved.draft ? saved : initialState();
-  } catch (_) { state = initialState(); }
-  function persist() { try { sessionStorage.setItem(storageKey, JSON.stringify(state)); } catch (_) { notify("当前浏览器无法保存会话；本次页面内仍可演示。"); } }
   function log(text) { state.events.push({ text: text, actor: role === "reviewer" ? "示例审核人" : role === "submitter" ? "示例提交人" : "系统演示", time: new Date().toISOString() }); }
   function notify(text) {
     var el = document.getElementById("status-message"); el.textContent = text;
@@ -153,7 +147,7 @@
     }
     var version = state.submissions.length + 1;
     state.submissions.push({ version: version, snapshot: clone(state.draft), submittedAt: new Date().toISOString(), status: "待审核", review: null });
-    state.editing = false; state.task.execution = "执行完成"; log("提交示例材料v" + version + "，冻结版本并等待审核"); persist();
+    state.editing = false; state.task.execution = "执行完成"; log("提交示例材料v" + version + "，冻结版本并等待审核");
     location.hash = "review"; notify("示例v" + version + "已提交。切换审核人可体验退回与验收。");
   }
   function recordReview(outcome) {
@@ -166,7 +160,7 @@
     s.status = outcome; s.review = { comment: comment || "示例材料满足本任务列出的流程验收条件。", time: new Date().toISOString(), actor: "示例审核人" };
     if (outcome === "已验收") { state.activeVersion = s.version; state.task.execution = "执行完成"; }
     else state.task.execution = "进行中";
-    log("示例材料v" + s.version + (outcome === "已验收" ? "验收通过，登记有效版本" : "退回修改；保留原提交与意见")); persist(); render();
+    log("示例材料v" + s.version + (outcome === "已验收" ? "验收通过，登记有效版本" : "退回修改；保留原提交与意见")); render();
     notify(outcome === "已验收" ? "示例v" + s.version + "已验收；存证仍未启用。" : "已退回示例v" + s.version + "。提交人可修订后重新提交。");
   }
   function exportProgress() {
@@ -206,11 +200,11 @@
     if (name === "reject") { recordReview("需修改"); return; }
     if (role !== "submitter") return;
     if (name === "start" && state.task.execution === "未启动") {
-      state.task.execution = "进行中"; log("启动虚构数据接入任务"); persist(); render(); notify("示例任务已启动，可以登记材料。"); return;
+      state.task.execution = "进行中"; log("启动虚构数据接入任务"); render(); notify("示例任务已启动，可以登记材料。"); return;
     }
     if (name === "revise" && latest() && latest().status !== "待审核" && !state.editing) {
       state.draft = clone(latest().snapshot); state.editing = true; state.task.execution = "进行中";
-      log("基于示例v" + latest().version + "创建新草稿；历史版本不变"); persist();
+      log("基于示例v" + latest().version + "创建新草稿；历史版本不变");
       if (route === "intake") render();
       else location.hash = "intake";
       notify("已创建新草稿，原有效版本继续保留。"); return;
@@ -218,10 +212,10 @@
     if (!state.editing || state.task.execution === "未启动") return;
     if (name === "example") {
       state.draft = { org: "示例医院A（虚构）", dataset: "示例医院六类数据目录", source: "traditional", periodStart: "2026-01-01", periodEnd: "2026-06-30", dictionary: "demo-cdm-v0.1", mapping: "demo-map-v0.1", quality: "虚构示例：六类数据的覆盖情况已登记；部分随访日期缺失，需在分析方案中说明处理规则。此处不含任何患者记录。", use: "示例用途说明，仅用于本地交互演示；不构成实际授权", domains: spec.hospitalDomains.slice(), materials: true, checkMap: true, checkQuality: true, checkScope: true };
-      log("填入虚构目录、材料与核对项"); persist(); render(); notify("已填入虚构示例，可修改后提交审核。"); return;
+      log("填入虚构目录、材料与核对项"); render(); notify("已填入虚构示例，可修改后提交审核。"); return;
     }
-    if (name === "save") { syncDraftFromForm(); log("保存示例材料草稿"); persist(); render(); notify("示例草稿已保存在当前浏览器会话。"); return; }
-    if (name === "materials") { syncDraftFromForm(); state.draft.materials = true; log("登记四个虚构材料条目，未上传文件"); persist(); render(); notify("已登记示例材料名称，没有读取或上传真实文件。"); }
+    if (name === "save") { syncDraftFromForm(); log("保存示例材料草稿"); render(); notify("已在本次演示中保存草稿。"); return; }
+    if (name === "materials") { syncDraftFromForm(); state.draft.materials = true; log("登记四个虚构材料条目，未上传文件"); render(); notify("已登记示例材料名称，没有读取或上传真实文件。"); }
   }
   function render() {
     var routeParts = location.hash.slice(1).split("/");
@@ -244,16 +238,16 @@
     if (button && !button.disabled) action(button.dataset.action);
   });
   main.addEventListener("change", function (event) {
-    if (event.target.closest("#intake-form") && role === "submitter" && state.editing) { syncDraftFromForm(); persist(); }
+    if (event.target.closest("#intake-form") && role === "submitter" && state.editing) syncDraftFromForm();
   });
   main.addEventListener("input", function (event) {
-    if (event.target.closest("#intake-form") && role === "submitter" && state.editing) { syncDraftFromForm(); persist(); }
+    if (event.target.closest("#intake-form") && role === "submitter" && state.editing) syncDraftFromForm();
   });
   document.getElementById("role").addEventListener("change", function (event) { role = event.target.value; render(); notify("已切换演示身份；这不是正式登录或权限验证。"); });
   document.getElementById("reset-demo").addEventListener("click", function () { document.getElementById("reset-dialog").showModal(); });
   document.getElementById("cancel-reset").addEventListener("click", function () { document.getElementById("reset-dialog").close(); });
   document.getElementById("confirm-reset").addEventListener("click", function () {
-    state = initialState(); persist(); role = "submitter"; document.getElementById("role").value = role;
+    state = initialState(); role = "submitter"; document.getElementById("role").value = role;
     document.getElementById("reset-dialog").close(); location.hash = "overview"; notify("本地示例记录已重置。");
   });
   document.getElementById("cancel-task").addEventListener("click", function () { document.getElementById("task-dialog").close(); });
@@ -265,8 +259,8 @@
     var title = document.getElementById("task-title").value.trim(), owner = document.getElementById("task-owner").value.trim();
     if (!title || !owner) return;
     state.task.title = title; state.task.owner = owner; state.task.due = document.getElementById("task-due").value;
-    log("更新示例任务分派与规划目标"); persist(); document.getElementById("task-dialog").close(); render(); notify("已更新示例分派，正式研究人员信息未改变。");
+    log("更新示例任务分派与规划目标"); document.getElementById("task-dialog").close(); render(); notify("已更新示例分派，正式研究人员信息未改变。");
   });
   window.addEventListener("hashchange", function () { render(); window.scrollTo({ top: 0, behavior: "instant" }); main.focus({ preventScroll: true }); });
-  persist(); render();
+  render();
 })();

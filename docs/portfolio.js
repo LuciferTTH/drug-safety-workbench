@@ -3,10 +3,11 @@
 window.ProjectPortfolio = (() => {
   const spec = window.PROPOSAL_SPEC;
   const exchange = window.ProjectExchange;
+  const github = window.GitHubRecords;
   const localNotionAvailable = location.protocol === "http:" && ["127.0.0.1", "localhost"].includes(location.hostname);
   const parents = new Map(spec.workPackages.map(project => [project.id, project]));
   const labels = new Map(exchange.statuses);
-  const storageKey = "drug-safety-portfolio-v1";
+  const legacyKey = "drug-safety-portfolio-v1";
   const views = [
     ["hierarchy", "项目层级", "#overview"],
     ["board", "状态看板", "#overview/board"],
@@ -23,13 +24,19 @@ window.ProjectPortfolio = (() => {
   const filter = { query: "", status: "", parent: "" };
   const editDialog = document.getElementById("project-editor");
   const notionDialog = document.getElementById("notion-dialog");
+  const githubDialog = document.getElementById("github-dialog");
+  const submissionDialog = document.getElementById("submission-dialog");
   const main = document.getElementById("main");
   const escape = value => String(value ?? "").replace(/[&<>"']/g, char => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
   })[char]);
   const empty = { owner: "", status: "unknown", due: "", progress: "", nextAction: "", evidence: "", updatedOn: "" };
-  let storageSnapshot;
-  let items = load();
+  const baseline = exchange.projectRecords([], window.RESEARCH_PLAN, parents);
+  let items = baseline;
+  let connection = null;
+  let legacyRows = null;
+  let busy = false;
+  let submissions = [];
   let view = "hierarchy";
   let year = Number(spec.annualPlan[0].year);
   let editId = null;
@@ -38,60 +45,49 @@ window.ProjectPortfolio = (() => {
   let importSequence = 0;
   let notify = () => {};
 
-  function load() {
-    let records = [];
+  function readLegacyChanges() {
     try {
-      storageSnapshot = localStorage.getItem(storageKey);
-      const stored = JSON.parse(storageSnapshot);
-      if (stored?.version === 1 && Array.isArray(stored.items)) records = stored.items;
+      const snapshot = localStorage.getItem(legacyKey);
+      if (!snapshot) return null;
+      const saved = JSON.parse(snapshot);
+      if (saved?.version !== 1) return null;
+      const records = exchange.projectRecords(saved.items, window.RESEARCH_PLAN, parents);
+      const edited = records.filter(item => item.origin !== "proposal" || item.updatedOn ||
+        exchange.editableFields.some(field => item[field] !== empty[field]));
+      const rows = exchange.parseCsv(exchange.exportCsv(edited, parents));
+      const preview = exchange.prepareImport(rows, items, parents);
+      if (preview.changes.length || preview.errors.length) return rows;
+      if (localStorage.getItem(legacyKey) === snapshot) localStorage.removeItem(legacyKey);
     } catch {
-      storageSnapshot = undefined;
+      // A browser without readable legacy data can still use GitHub.
     }
-    const saved = new Map(records.filter(row => row && typeof row.id === "string").map(row => [row.id, row]));
-    const baseline = window.RESEARCH_PLAN.map(item => {
-      const recorded = saved.get(item.id);
-      saved.delete(item.id);
-      const stable = { ...empty, ...item, origin: "proposal" };
-      if (!recorded) return stable;
-      const fields = Object.fromEntries(exchange.editableFields.map(key => [key, recorded[key] ?? empty[key]]));
-      try {
-        return { ...stable, ...exchange.cleanFields({ ...stable, ...fields }), updatedOn: exchange.dateValue(recorded.updatedOn) };
-      } catch {
-        return stable;
-      }
-    });
-    for (const item of saved.values()) {
-      if (!exchange.itemIdPattern.test(item.id) || !parents.has(item.parentId) || !item.id.startsWith(item.parentId + "-")) continue;
-      try {
-        baseline.push({
-          ...exchange.cleanFields(item), id: item.id, parentId: item.parentId, years: [],
-          updatedOn: exchange.dateValue(item.updatedOn), origin: item.origin === "notion" ? "notion" : "local"
-        });
-      } catch {
-        // Keep invalid stored entries out of the view.
-      }
-    }
-    return baseline;
+    return null;
   }
 
-  function commit(next, expectedSnapshot) {
-    let currentSnapshot;
+  function useSnapshot(token, snapshot) {
+    items = exchange.projectRecords(snapshot.records, window.RESEARCH_PLAN, parents);
+    connection = { token, sha: snapshot.sha, reviews: snapshot.reviews };
+    legacyRows = readLegacyChanges();
+  }
+
+  async function commit(next, expectedSha, reviews = connection?.reviews) {
+    if (!connection) throw new Error("请先连接 GitHub。");
+    const { token, sha } = connection;
+    if (sha !== expectedSha) throw new Error("已收到较新的 GitHub 版本，请重新核对后保存。");
     try {
-      currentSnapshot = localStorage.getItem(storageKey);
-    } catch { /* This browser may disable local storage. */ }
-    if (expectedSnapshot !== undefined && currentSnapshot !== undefined && currentSnapshot !== expectedSnapshot) {
-      items = load();
+      const savedSha = await github.save(token, next, sha, reviews);
+      useSnapshot(token, { sha: savedSha, records: next, reviews });
+    } catch (error) {
+      // A timeout may follow a successful PUT. Confirm the file before retrying.
+      if (error.status && ![409, 422].includes(error.status)) throw error;
+      const latest = await github.read(token).catch(() => null);
+      if (!latest || latest.sha === sha) throw error;
+      useSnapshot(token, latest);
       update();
-      throw new Error("另一标签页已保存更改。请关闭当前窗口后重新操作。");
-    }
-    items = next;
-    try {
-      const value = JSON.stringify({ version: 1, items });
-      localStorage.setItem(storageKey, value);
-      storageSnapshot = value;
-      return true;
-    } catch {
-      return false;
+      const intended = exchange.projectRecords(next, window.RESEARCH_PLAN, parents);
+      if (JSON.stringify(items) !== JSON.stringify(intended) || JSON.stringify(latest.reviews) !== JSON.stringify(reviews)) {
+        throw new Error("GitHub 上有新的修改，已读取最新版本。请重新核对后保存。");
+      }
     }
   }
 
@@ -173,7 +169,7 @@ window.ProjectPortfolio = (() => {
           </summary>
           <div class="subproject-columns" aria-hidden="true"><span>子项目</span><span>状态</span><span>负责人</span><span>目标日期</span><span>进展与下一步</span></div>
           <ul class="subproject-list" aria-label="${parent.name}的子项目">${group.map(item => itemRow(item, date)).join("")}</ul>
-          <div class="project-group-footer"><button type="button" class="text-button" data-add-project="${parent.id}">新增子项目</button></div>
+          ${connection ? `<div class="project-group-footer"><button type="button" class="text-button" data-add-project="${parent.id}">新增子项目</button></div>` : ""}
         </details>`;
     }).join("");
   }
@@ -246,6 +242,13 @@ window.ProjectPortfolio = (() => {
     if (!target) return;
     const date = exchange.today();
     const filtered = selection(date);
+    document.getElementById("github-status").textContent = connection
+      ? "项目记录已连接到 GitHub 私有仓库"
+      : "当前显示标书计划。连接 GitHub 后可读取和编辑项目记录。";
+    main.querySelector("[data-open-github]").textContent = connection ? "GitHub 已连接" : "连接 GitHub";
+    main.querySelector("[data-migrate-legacy]").hidden = !legacyRows;
+    main.querySelector("[data-review-submissions]").hidden = !connection;
+    main.querySelector(".portfolio-heading [data-add-project]").hidden = !connection;
     document.getElementById("project-totals").innerHTML = summary(date);
     document.getElementById("project-result-count").textContent = filtered.length + " 个子项目";
     document.getElementById("project-status-filter").value = filter.status;
@@ -263,9 +266,16 @@ window.ProjectPortfolio = (() => {
       <div class="page-heading portfolio-heading">
         <div><h1>项目管理</h1><p class="lead">${parents.size} 个研究部分 · 2026–2030 年标书计划</p></div>
         <div class="button-row">
+          <a class="button" href="${github.submissionForm}" target="_blank" rel="noopener noreferrer">提交项目信息</a>
+          <button type="button" class="button" data-open-github>连接 GitHub</button>
+          <button type="button" class="button" data-review-submissions hidden>审核项目提交</button>
           <button type="button" class="button" data-open-notion>Notion 接入</button>
           <button type="button" class="button primary" data-add-project="">新增子项目</button>
         </div>
+      </div>
+      <div class="project-base-note">
+        <span id="github-status" role="status"></span>
+        <button type="button" class="text-button" data-migrate-legacy hidden>迁移此浏览器的旧记录</button>
       </div>
       <div class="project-summary" id="project-totals" aria-label="按子项目状态筛选"></div>
       <div class="project-viewbar">
@@ -293,13 +303,169 @@ window.ProjectPortfolio = (() => {
       </div>
       <div id="project-results"></div>
       <div class="project-base-note">
-        <span>进展记录保存在当前浏览器</span><a href="requirements.html#decisions">查看待确认事项</a>
+        <a href="requirements.html#decisions">查看待确认事项</a>
       </div>`;
   }
 
+  function openGitHub() {
+    githubDialog.innerHTML = `
+      <form id="github-connect-form">
+        <h2 id="github-dialog-title">${connection ? "GitHub 项目记录" : "连接 GitHub"}</h2>
+        <p>项目记录由 GitHub 私有仓库保存。</p>
+        <p><a href="${github.recordUrl}" target="_blank" rel="noopener noreferrer">打开 ${github.repository}</a></p>
+        ${connection ? "" : `<label for="github-token">GitHub 细粒度令牌
+          <input id="github-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+        </label>
+        <p class="field-help">管理员令牌需选中正式库和待审库，开启 Contents 与 Issues 的读写权限。刷新页面后请重新连接。
+          <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">创建令牌</a>
+        </p>`}
+        <p id="github-error" class="error-message" role="alert"></p>
+        <div class="button-row">
+          <button type="button" class="button" data-close-github>关闭</button>
+          ${connection ? `<button type="button" class="button" data-disconnect-github>断开连接</button>
+          <button type="button" class="button primary" data-refresh-github>读取最新记录</button>`
+          : '<button type="submit" class="button primary">连接并读取</button>'}
+        </div>
+      </form>`;
+    githubDialog.showModal();
+  }
+
+  async function fetchGitHub(token, reconnect) {
+    if (busy || !token) return;
+    busy = true;
+    const action = githubDialog.querySelector("button.primary");
+    const errorField = document.getElementById("github-error");
+    action.disabled = true;
+    errorField.textContent = "";
+    try {
+      const snapshot = await (reconnect ? github.connect(token) : github.read(token));
+      useSnapshot(token, snapshot);
+      githubDialog.close();
+      update();
+      returnFocus(main.querySelector("[data-open-github]"));
+      notify("已读取 GitHub 上的 " + items.length + " 个子项目。");
+    } catch (error) {
+      errorField.textContent = error.message;
+    } finally {
+      action.disabled = false;
+      busy = false;
+    }
+  }
+
+  function showSubmissions(message = "") {
+    const cards = submissions.map(issue => {
+      const decision = connection.reviews.find(item => item.number === issue.number);
+      let draft;
+      let errorMessage = "";
+      try { draft = exchange.submissionFields(issue.body, parents); }
+      catch (error) { errorMessage = error.message; }
+      const fields = draft ? [
+        ["研究部分", parents.get(draft.parentId).name], ["已有子项目编号", draft.existingId],
+        ...exchange.columns.filter(([, key]) => ["name", "owner", "due", "progress", "nextAction", "deliverable"].includes(key))
+          .map(([label, key]) => [label, draft.fields[key]])
+      ].filter(([, value]) => value) : [];
+      return `<details class="import-entry" ${submissions.length <= 3 ? "open" : ""}>
+        <summary><span class="project-id">#${issue.number}</span> ${escape(issue.title)}
+          <small>${escape(issue.user?.login)}</small></summary>
+        <dl>${fields.map(([label, value]) => `<dt>${label}</dt><dd>${escape(value)}</dd>`).join("")}</dl>
+        ${errorMessage ? `<p class="field-help">${escape(errorMessage)}</p>` : ""}
+        <div class="button-row">
+          <a class="text-button" href="${github.submissionsUrl}/issues/${issue.number}" target="_blank" rel="noopener noreferrer">查看 GitHub 提交</a>
+          ${decision ? `<button type="button" class="button" data-review-number="${issue.number}">完成结案</button>` : `
+            <button type="button" class="button" data-review-number="${issue.number}" data-review-choice="returned">退回</button>
+            <button type="button" class="button primary" data-review-number="${issue.number}" data-review-choice="approved" ${draft ? "" : "disabled"}>通过并保存到 GitHub</button>`}
+        </div>
+      </details>`;
+    }).join("");
+    submissionDialog.innerHTML = `<h2 id="submission-dialog-title">审核项目提交</h2>
+      <p id="submission-feedback" role="status">${escape(message)}</p>
+      ${cards ? `<div class="import-changes">${cards}</div>` : '<p class="muted">当前列表没有待审核提交。</p>'}
+      <div class="button-row">
+        <button type="button" class="button" data-close-submissions>关闭</button>
+        <button type="button" class="button" data-reload-submissions>读取最新提交</button>
+      </div>`;
+  }
+
+  async function loadSubmissions() {
+    if (busy || !connection) return;
+    busy = true;
+    try {
+      submissions = await github.listSubmissions(connection.token);
+      showSubmissions();
+    } catch (error) {
+      showSubmissions(error.message);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function openSubmissions() {
+    if (!connection) { openGitHub(); return; }
+    submissions = [];
+    showSubmissions("正在读取 GitHub 待审记录…");
+    submissionDialog.showModal();
+    loadSubmissions();
+  }
+
+  async function reviewSubmission(number, choice) {
+    if (busy || !connection) return;
+    const original = submissions.find(issue => issue.number === number);
+    if (!original) return;
+    busy = true;
+    const status = document.getElementById("submission-feedback");
+    status.textContent = "正在提交审核结果…";
+    try {
+      const { token, sha, reviews } = connection;
+      let decision = reviews.find(review => review.number === number);
+      const latest = await github.readSubmission(token, number);
+      if (latest.state !== "open") {
+        submissions = submissions.filter(issue => issue.number !== number);
+        showSubmissions("该提交已在 GitHub 结案。");
+        return;
+      }
+      if (!decision && (latest.body !== original.body || latest.updated_at !== original.updated_at)) {
+        submissions = submissions.map(issue => issue.number === number ? latest : issue);
+        showSubmissions("提交人已更新内容，请查看新版本后审核。");
+        return;
+      }
+      if (!decision) {
+        if (!["approved", "returned"].includes(choice)) throw new Error("请选择通过或退回。");
+        decision = { number, status: choice };
+        let next = items;
+        if (choice === "approved") {
+          const draft = exchange.submissionFields(latest.body, parents);
+          const existing = items.find(item => item.id === draft.existingId);
+          if (draft.existingId && !existing) throw new Error("正式项目库中找不到该子项目编号。");
+          const changes = Object.fromEntries(["owner", "due", "progress", "nextAction", "deliverable"]
+            .filter(key => draft.fields[key]).map(key => [key, draft.fields[key]]));
+          const record = existing
+            ? { ...existing, ...exchange.cleanFields({ ...existing, ...changes }), updatedOn: exchange.today() }
+            : { ...draft.fields, id: nextProjectId(draft.parentId), parentId: draft.parentId,
+              origin: "added", years: [], updatedOn: exchange.today() };
+          decision.projectId = record.id;
+          next = existing ? items.map(item => item.id === existing.id ? record : item) : [...items, record];
+        }
+        await commit(next, sha, [...reviews, decision]);
+        update();
+      }
+      await github.closeSubmission(token, number, decision.status === "approved");
+      submissions = submissions.filter(issue => issue.number !== number);
+      const message = decision.status === "approved"
+        ? "已通过，正式项目编号为 " + decision.projectId + "。" : "已退回该提交。";
+      showSubmissions(message);
+      notify(message);
+    } catch (error) {
+      const saved = connection.reviews.some(review => review.number === number);
+      showSubmissions(saved ? "审核结果已保存，可以重试结案。" + error.message : error.message);
+    } finally {
+      busy = false;
+    }
+  }
+
   function renderEditor(item, parentId) {
+    if (!connection) { openGitHub(); return; }
     editId = item?.id || null;
-    editSnapshot = storageSnapshot;
+    editSnapshot = connection.sha;
     const data = { ...empty, ...item };
     const fromProposal = data.origin === "proposal";
     const group = parentId || item?.parentId || filter.parent || "WP01";
@@ -308,7 +474,7 @@ window.ProjectPortfolio = (() => {
       <form id="project-edit-form">
         <h2 id="project-editor-title">${editId ? escape(data.name) : "新增子项目"}</h2>
         ${editId ? `<p class="field-help">${editId} · ${parents.get(group).name}
-          ${fromProposal ? " · " + escape(data.reference) : " · " + (data.origin === "notion" ? "导入记录" : "本地新增")}
+          ${fromProposal ? " · " + escape(data.reference) : " · " + (data.origin === "notion" ? "导入记录" : "工作台新增")}
           ${data.updatedOn ? " · 更新于 " + data.updatedOn : ""}
           ${notionUrl ? ` · <a href="${escape(notionUrl)}" target="_blank" rel="noopener noreferrer">在 Notion 查看</a>` : ""}</p>` : ""}
         ${fromProposal ? `
@@ -334,31 +500,46 @@ window.ProjectPortfolio = (() => {
             <textarea name="evidence" rows="2" maxlength="1000" placeholder="填写材料编号或说明…">${escape(data.evidence)}</textarea></label>
         </div>
         <p class="error-message" id="project-edit-error" role="alert"></p>
-        <div class="button-row"><button type="button" class="button" data-close-editor>取消</button><button class="button primary">保存子项目</button></div>
+        <div class="button-row"><button type="button" class="button" data-close-editor>取消</button><button type="submit" class="button primary">保存到 GitHub</button></div>
       </form>`;
     editDialog.showModal();
   }
 
-  function saveEditor(form) {
+  function nextProjectId(parentId) {
+    const number = Math.max(0, ...items.filter(item => item.parentId === parentId).map(item => Number(item.id.split("-")[1]))) + 1;
+    if (number > 9999) throw new Error("该研究部分的子项目编号已用完。");
+    return parentId + "-" + String(number).padStart(2, "0");
+  }
+
+  async function saveEditor(form) {
+    if (busy) return;
     const current = items.find(item => item.id === editId);
     const submitted = Object.fromEntries(new FormData(form));
+    const button = form.querySelector('button[type="submit"]');
+    const field = document.getElementById("project-edit-error");
+    busy = true;
+    button.disabled = true;
+    button.textContent = "正在保存…";
+    field.textContent = "";
     try {
       const parentId = current?.parentId || submitted.parentId;
       if (!parents.has(parentId)) throw new Error("请选择所属研究部分。");
       const values = exchange.cleanFields({ ...current, ...submitted });
-      const nextNumber = Math.max(0, ...items.filter(item => item.parentId === parentId).map(item => Number(item.id.split("-")[1]))) + 1;
-      if (!current && nextNumber > 9999) throw new Error("该研究部分的子项目编号已用完。");
-      const id = current?.id || parentId + "-" + String(nextNumber).padStart(2, "0");
-      const item = { years: [], origin: "local", ...current, ...values, id, parentId, updatedOn: exchange.today() };
+      const id = current?.id || nextProjectId(parentId);
+      const item = { years: [], origin: "added", ...current, ...values, id, parentId, updatedOn: exchange.today() };
       const next = current ? items.map(row => row.id === id ? item : row) : [...items, item];
-      const saved = commit(next, editSnapshot);
+      await commit(next, editSnapshot);
       groupsOpen.add(parentId);
       editDialog.close();
       update();
       returnFocus(main.querySelector('[data-project-id="' + id + '"]'));
-      notify(saved ? "已保存 " + id + " 的进展。" : "当前页已更新。浏览器存储不可用，请导出 CSV 保留记录。");
+      notify("已将 " + id + " 保存到 GitHub。");
     } catch (error) {
-      document.getElementById("project-edit-error").textContent = error.message;
+      field.textContent = error.message;
+    } finally {
+      busy = false;
+      button.disabled = false;
+      button.textContent = "保存到 GitHub";
     }
   }
 
@@ -368,38 +549,42 @@ window.ProjectPortfolio = (() => {
     (visible || main).focus();
   }
 
-  function openNotion() {
+  function openNotion(rows = null) {
     importPreview = null;
     importSequence += 1;
     const { name, url, tracker } = spec.notionProject;
+    const disabled = connection ? "" : "disabled";
     notionDialog.innerHTML = `
       <div class="dialog-content">
-        <h2 id="notion-dialog-title">Notion 接入</h2>
-        <div class="button-row">
+        <h2 id="notion-dialog-title">${rows ? "迁移旧项目记录" : "Notion 接入"}</h2>
+        ${rows ? '<p>按子项目编号核对旧记录和 GitHub 上的变更。确认后保存到 GitHub。</p>' : `<div class="button-row">
           <a class="button primary" href="${escape(tracker.url)}" target="_blank" rel="noopener noreferrer">打开「${escape(tracker.name)}」</a>
           <a class="text-button" href="${escape(url)}" target="_blank" rel="noopener noreferrer" aria-label="查看${escape(name)}">查看课题总览</a>
         </div>
         <div class="notion-method">
-          <h3>备份当前记录</h3>
-          <p>导出当前浏览器中的项目进展和匹配编号。可用 CSV 备份或初始化另一个数据库。</p>
-          <button type="button" class="button" data-export-notion>下载 Notion CSV</button>
+          <h3>导出项目记录</h3>
+          <p>导出从 GitHub 读取的项目进展和匹配编号。</p>
+          <button type="button" class="button" data-export-notion ${disabled}>下载 CSV</button>
           <a class="text-button" href="https://www.notion.com/help/import-data-into-notion#csv" target="_blank" rel="noopener noreferrer">Notion 导入说明</a>
         </div>
         <div class="notion-method">
           <h3>读取变更</h3>
-          <p>选择子项目库导出的 CSV${localNotionAvailable ? "，或读取已授权的数据源" : ""}。先核对按编号匹配的变更，再应用到本地看板。</p>
-          <label class="csv-field" for="notion-csv">选择 CSV<input type="file" id="notion-csv" accept=".csv,text/csv"></label>
-          <button type="button" class="button" data-read-notion ${localNotionAvailable ? "" : "hidden"}>读取 Notion 数据源</button>
+          <p>${connection ? "选择已经导出的 CSV" + (localNotionAvailable ? "，或读取已授权的 Notion 数据源" : "") + "。核对变更后保存到 GitHub。" : "连接 GitHub 后可导入项目记录。"}</p>
+          <label class="csv-field" for="notion-csv">选择 CSV<input type="file" id="notion-csv" accept=".csv,text/csv" ${disabled}></label>
+          <button type="button" class="button" data-read-notion ${localNotionAvailable ? "" : "hidden"} ${disabled}>读取 Notion 数据源</button>
           ${localNotionAvailable ? '<p class="field-help">通过本地预览服务配置只读连接后可直接读取。</p>' : ""}
-        </div>
+        </div>`}
         <div id="notion-feedback" aria-live="polite"></div>
+        <p id="notion-save-error" class="error-message" role="alert"></p>
         <div class="button-row"><button type="button" class="button" data-close-notion>关闭</button>
-          <button type="button" class="button primary" data-apply-import hidden>将变更应用到本地</button></div>
+          <button type="button" class="button primary" data-apply-import hidden>将变更保存到 GitHub</button></div>
       </div>`;
     notionDialog.showModal();
+    if (rows) showImport(rows);
   }
 
   function exportNotion() {
+    if (!connection) return;
     const url = URL.createObjectURL(new Blob([exchange.exportCsv(items, parents)], { type: "text/csv;charset=utf-8" }));
     const link = document.createElement("a");
     link.download = "药品安全研究_Notion子项目.csv";
@@ -417,7 +602,7 @@ window.ProjectPortfolio = (() => {
 
   function showImport(rows) {
     const preview = exchange.prepareImport(rows, items, parents);
-    importPreview = { ...preview, snapshot: storageSnapshot };
+    importPreview = { ...preview, snapshot: connection.sha, rows };
     const additions = preview.changes.filter(change => !change.previous).length;
     const updates = preview.changes.length - additions;
     const header = `<p class="import-summary">新增 ${additions} · 更新 ${updates} · 相同 ${preview.unchanged} · 跳过 ${preview.errors.length}</p>`;
@@ -444,12 +629,14 @@ window.ProjectPortfolio = (() => {
   }
 
   async function prepareNotionImport(file) {
+    if (!connection || busy) return;
     const request = ++importSequence;
     const button = notionDialog.querySelector("[data-read-notion]");
     const apply = notionDialog.querySelector("[data-apply-import]");
     apply.hidden = true;
     importPreview = null;
     button.disabled = true;
+    document.getElementById("notion-save-error").textContent = "";
     feedback(file ? "正在检查 CSV…" : "正在读取 Notion 数据源…");
     try {
       let rows;
@@ -476,22 +663,31 @@ window.ProjectPortfolio = (() => {
     }
   }
 
-  function applyImport() {
-    if (!importPreview?.changes.length) return;
+  async function applyImport() {
+    if (busy || !connection || !importPreview?.changes.length) return;
+    busy = true;
+    const button = notionDialog.querySelector("[data-apply-import]");
+    const field = document.getElementById("notion-save-error");
+    button.disabled = true;
+    button.textContent = "正在保存…";
+    field.textContent = "";
     try {
       const map = new Map(items.map(item => [item.id, item]));
       for (const { next } of importPreview.changes) map.set(next.id, next);
       const count = importPreview.changes.length;
-      const saved = commit(Array.from(map.values()), importPreview.snapshot);
+      await commit(Array.from(map.values()), importPreview.snapshot);
       importPreview = null;
       notionDialog.close();
       update();
       returnFocus(main.querySelector("[data-open-notion]"));
-      notify(saved ? "已将 " + count + " 项变更应用到此工作台。" : "当前页已导入；请导出 CSV 以保留记录。");
+      notify("已将 " + count + " 项变更保存到 GitHub。");
     } catch (error) {
-      importPreview = null;
-      notionDialog.querySelector("[data-apply-import]").hidden = true;
-      feedback(error.message);
+      if (connection.sha !== importPreview.snapshot) showImport(importPreview.rows);
+      field.textContent = error.message;
+    } finally {
+      busy = false;
+      button.disabled = false;
+      button.textContent = "将变更保存到 GitHub";
     }
   }
 
@@ -515,6 +711,9 @@ window.ProjectPortfolio = (() => {
   main.addEventListener("click", event => {
     const action = event.target.closest("button");
     if (!action) return;
+    if (action.hasAttribute("data-open-github")) openGitHub();
+    if (action.hasAttribute("data-review-submissions")) openSubmissions();
+    if (action.hasAttribute("data-migrate-legacy") && legacyRows) openNotion(legacyRows);
     if (action.hasAttribute("data-add-project")) renderEditor(null, action.dataset.addProject);
     if (action.hasAttribute("data-project-id")) {
       const item = items.find(row => row.id === action.dataset.projectId);
@@ -546,18 +745,53 @@ window.ProjectPortfolio = (() => {
     saveEditor(event.target);
   });
   editDialog.addEventListener("click", event => {
-    if (event.target.closest("[data-close-editor], [data-flow-demo]")) editDialog.close();
+    if (!event.target.closest("[data-close-editor], [data-flow-demo]")) return;
+    if (busy) event.preventDefault();
+    else editDialog.close();
   });
   notionDialog.addEventListener("change", event => {
     if (event.target.id === "notion-csv" && event.target.files.length) prepareNotionImport(event.target.files[0]);
   });
   notionDialog.addEventListener("click", event => {
+    if (busy) return;
     if (event.target.closest("[data-close-notion]")) notionDialog.close();
     if (event.target.closest("[data-export-notion]")) exportNotion();
     if (event.target.closest("[data-read-notion]")) prepareNotionImport();
     if (event.target.closest("[data-apply-import]")) applyImport();
   });
   notionDialog.addEventListener("close", () => { importSequence += 1; });
+
+  githubDialog.addEventListener("submit", event => {
+    event.preventDefault();
+    const input = document.getElementById("github-token");
+    const token = input?.value.trim();
+    if (input) input.value = "";
+    if (token) fetchGitHub(token, true);
+  });
+  githubDialog.addEventListener("click", event => {
+    if (busy) return;
+    if (event.target.closest("[data-close-github]")) githubDialog.close();
+    if (event.target.closest("[data-refresh-github]") && connection) fetchGitHub(connection.token, false);
+    if (event.target.closest("[data-disconnect-github]")) {
+      connection = null;
+      items = baseline;
+      legacyRows = null;
+      githubDialog.close();
+      update();
+      returnFocus(main.querySelector("[data-open-github]"));
+      notify("已断开 GitHub 连接。");
+    }
+  });
+  submissionDialog.addEventListener("click", event => {
+    if (busy) return;
+    if (event.target.closest("[data-close-submissions]")) submissionDialog.close();
+    if (event.target.closest("[data-reload-submissions]")) loadSubmissions();
+    const review = event.target.closest("[data-review-number]");
+    if (review && !review.disabled) reviewSubmission(Number(review.dataset.reviewNumber), review.dataset.reviewChoice);
+  });
+  for (const dialog of [editDialog, notionDialog, githubDialog, submissionDialog]) {
+    dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
+  }
 
   return { render, update };
 })();

@@ -212,5 +212,55 @@ window.ProjectExchange = (() => {
     return { changes, errors, unchanged };
   }
 
-  return { columns, statuses, editableFields, itemIdPattern, today, dateValue, cleanFields, exportCsv, parseCsv, prepareImport };
+  function projectRecords(records, plan, parents) {
+    if (!Array.isArray(records)) throw new Error("项目记录格式有误。");
+    const recorded = new Map();
+    for (const row of records) {
+      if (!row || typeof row.id !== "string" || !itemIdPattern.test(row.id) ||
+          !parents.has(row.parentId) || !row.id.startsWith(row.parentId + "-") || recorded.has(row.id)) {
+        throw new Error("项目记录中存在无效或重复的编号。");
+      }
+      recorded.set(row.id, row);
+    }
+    const items = plan.map(item => {
+      const row = recorded.get(item.id);
+      recorded.delete(item.id);
+      const progress = Object.fromEntries(editableFields.map(field => [field, row?.[field]]));
+      return { ...item, ...cleanFields({ ...item, ...progress }), origin: "proposal", updatedOn: dateValue(row?.updatedOn) };
+    });
+    for (const row of recorded.values()) {
+      items.push({
+        ...cleanFields(row), id: row.id, parentId: row.parentId, years: [],
+        updatedOn: dateValue(row.updatedOn), origin: row.origin === "notion" ? "notion" : "added"
+      });
+    }
+    return items;
+  }
+
+  function submissionFields(body, parents) {
+    const fields = new Map([
+      ["子项目名称", "name"], ["所属研究部分", "parent"], ["已有子项目编号", "existingId"],
+      ["项目情况", "progress"], ["负责人", "owner"], ["目标日期", "due"],
+      ["预期交付物", "deliverable"], ["下一步", "nextAction"]
+    ]);
+    const text = String(body ?? "").replaceAll("\r\n", "\n");
+    const headings = Array.from(text.matchAll(/^### ([^\n]+)$/gm)).filter(match => fields.has(match[1].trim()));
+    const values = {};
+    for (const [index, heading] of headings.entries()) {
+      const key = fields.get(heading[1].trim());
+      if (Object.hasOwn(values, key)) throw new Error("提交中有重复的表单字段。");
+      const value = text.slice(heading.index + heading[0].length, headings[index + 1]?.index).trim();
+      values[key] = value === "_No response_" ? "" : value;
+    }
+    const parentId = /^WP0[1-5]\b/.exec(values.parent)?.[0];
+    if (!parents.has(parentId) || !values.progress) throw new Error("请通过网站的项目提交表单填写研究部分和项目情况。");
+    const existingId = values.existingId || "";
+    if (existingId && (!itemIdPattern.test(existingId) || !existingId.startsWith(parentId + "-"))) {
+      throw new Error("已有子项目编号与研究部分不匹配。");
+    }
+    return { parentId, existingId, fields: cleanFields({ ...values, status: "todo" }) };
+  }
+
+  return { columns, statuses, editableFields, today, dateValue, cleanFields, exportCsv, parseCsv, prepareImport,
+    projectRecords, submissionFields };
 })();

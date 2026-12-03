@@ -1,6 +1,6 @@
 /* Source-backed requirements; the operational scenario in app.js is entirely fictional. */
 window.PROPOSAL_SPEC = {
-  version: "0.2.2",
+  version: "0.3.0",
   asOf: "2026-12-03",
   title: "药品安全研究协同工作台",
   sourceName: "250311_药品安全标书正文_v2.4.pdf",
@@ -41,7 +41,7 @@ window.PROPOSAL_SPEC = {
     }
   },
   status: "标书核对完成；实现方案供审阅，未视为负责人批准",
-  scope: "本版覆盖建设步骤 1–3，包括网页项目管理与 Notion 子项目库。任务、数据接入和审核页面提供示例流程。",
+  scope: "工作台覆盖建设步骤 1–3。连接 GitHub 后可读写共享项目记录，Notion 和 CSV 提供项目资料交换。任务、数据接入和审核页面提供示例流程。",
   workPackages: [
     { id: "WP01", name: "理论框架与专家研究", pages: "17—18、25、28", output: "理论框架、文献与访谈材料、德尔菲咨询版本", next: "核对研究框架、咨询方案与条目版本" },
     { id: "WP02", name: "数据平台与共享机制", pages: "19、28—35", output: "传统参照数据库、CDM、字典、共享机制与试点记录", next: "核对合作机构、数据调查与接入条件" },
@@ -86,7 +86,9 @@ window.PROPOSAL_SPEC = {
     { id: "R24", kind: "实现建议", name: "公开成果单独审核发布", pages: "后续建设建议", phase: "后续", acceptance: "内部资料默认不公开；公开页面仅使用已审核的发布副本，本次不执行发布。" },
     { id: "R25", kind: "用户要求", name: "父项目与子项目", pages: "用户请求；17—23、25—58、63", phase: "本次原型", acceptance: "在五个研究部分下提供可展开的子项目。每项独立记录负责人、目标日期、实际进展和依据。允许新增。" },
     { id: "R26", kind: "用户要求", name: "简洁界面与进展可视化", pages: "用户请求", phase: "本次原型", acceptance: "使用浅色和细边框。层级、状态看板和年度路线图读取同一套记录。年度标书计划和实际填入的目标日期分栏展示。" },
-    { id: "R27", kind: "用户要求", name: "支持 Notion 对接", pages: "用户请求", phase: "CSV 可用；授权后可读取数据源", acceptance: "按稳定编号交换管理字段，导入前显示新增、变更和跳过记录。只读连接需要授权指定 Notion 数据源。" }
+    { id: "R27", kind: "用户要求", name: "支持 Notion 对接", pages: "用户请求", phase: "CSV 可用；授权后可读取数据源", acceptance: "按稳定编号交换管理字段，导入前显示新增、变更和跳过记录。只读连接需要授权指定 Notion 数据源。" },
+    { id: "R28", kind: "用户要求", name: "在 GitHub 保存项目记录", pages: "用户请求", phase: "GitHub 私有仓库", acceptance: "连接同一个 GitHub 仓库后可从不同设备读取项目。新增、编辑和导入都在 GitHub 确认提交后更新看板。" },
+    { id: "R29", kind: "用户要求", name: "成员提交、管理员审核", pages: "用户请求", phase: "GitHub 私有待审库", acceptance: "受邀成员通过网站入口提交新项目或更新。管理员审核通过后，项目改动写入正式项目库，并记录审核结果。" }
   ],
   roles: [
     { name: "项目负责人", access: "项目范围内查看与协调；确认分工、计划变更和验收责任。数据访问另按授权。", status: "角色建议，具体人员待确认" },

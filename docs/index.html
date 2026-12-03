@@ -4,11 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f6f8fa">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'self' https://api.github.com; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>药品安全研究协同工作台 · 交互原型</title>
   <link rel="stylesheet" href="styles.css">
   <script defer src="proposal.js"></script>
   <script defer src="research-plan.js"></script>
   <script defer src="project-exchange.js"></script>
+  <script defer src="github-records.js"></script>
   <script defer src="portfolio.js"></script>
   <script defer src="app.js"></script>
 </head>
@@ -39,7 +41,7 @@
         <button class="text-button" id="reset-demo">重置演示</button>
       </div>
       <main id="main" tabindex="-1"></main>
-      <footer class="site-footer"><span>工作台 v0.2.2</span><a href="requirements.html#scope">标书正文 v2.4</a></footer>
+      <footer class="site-footer"><span>工作台 v0.3.0</span><a href="requirements.html#scope">标书正文 v2.4</a></footer>
   </div>
   <div id="status-message" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
   <dialog id="reset-dialog">
@@ -60,5 +62,7 @@
   </dialog>
   <dialog id="project-editor" class="wide-dialog" aria-labelledby="project-editor-title"></dialog>
   <dialog id="notion-dialog" class="wide-dialog" aria-labelledby="notion-dialog-title"></dialog>
+  <dialog id="github-dialog" aria-labelledby="github-dialog-title"></dialog>
+  <dialog id="submission-dialog" class="wide-dialog" aria-labelledby="submission-dialog-title"></dialog>
 </body>
 </html>

@@ -536,7 +536,7 @@ window.ProjectPortfolio = (() => {
         let next = items;
         if (choice === "approved") {
           const draft = draftFrom(latest);
-          const existing = items.find(item => item.id === draft.existingId);
+          const existing = items.find(item => item.id === draft.existingId || item.previousIds?.includes(draft.existingId));
           if (draft.existingId && !existing) throw new Error("正式项目库中找不到该子项目编号。");
           const changes = Object.fromEntries(["owner", "due", "progress", "nextAction", "deliverable", "evidence"]
             .filter(key => draft.fields[key]).map(key => [key, draft.fields[key]]));
@@ -588,7 +588,8 @@ window.ProjectPortfolio = (() => {
     const data = { ...empty, ...item };
     const fromProposal = data.origin === "proposal";
     const group = parentId || item?.parentId || filter.parent || "WP01";
-    const notionUrl = editId && spec.notionProject.tracker.pages[editId];
+    const notionUrl = editId && [editId, ...(data.previousIds ?? [])]
+      .map(id => spec.notionProject.tracker.pages[id]).find(Boolean);
     editDialog.innerHTML = `
       <form id="project-edit-form">
         <h2 id="project-editor-title">${editId ? escape(data.name) : "新增子项目"}</h2>
@@ -620,7 +621,7 @@ window.ProjectPortfolio = (() => {
         </div>
         ${connection && editId ? `<fieldset class="project-move">
           <legend>管理员操作 · 调整所属研究部分</legend>
-          <p class="field-help">项目编号保持不变，继续关联原有提交、审核记录和 Notion 条目。</p>
+          <p class="field-help">编号按目标部分自动更新，旧编号、审核记录和 Notion 条目可继续追溯。</p>
           <label for="move-project-parent">目标研究部分<select id="move-project-parent">
             ${Array.from(parents.values()).map(parent =>
               `<option value="${parent.id}" ${parent.id === data.parentId ? "selected" : ""}>${parent.id} · ${escape(parent.name)}</option>`
@@ -636,11 +637,13 @@ window.ProjectPortfolio = (() => {
   }
 
   function nextProjectId(parentId) {
-    const number = Math.max(0, ...items.filter(item => item.parentId === parentId).map(item => Number(item.id.split("-")[1]))) + 1;
+    const usedIds = items.flatMap(item => [item.id, ...(item.previousIds ?? [])])
+      .filter(id => typeof id === "string" && id.startsWith(parentId + "-"));
+    const number = Math.max(0, ...usedIds.map(id => Number(id.slice(parentId.length + 1)))
+      .filter(Number.isSafeInteger)) + 1;
     if (number > 9999) throw new Error("该研究部分的子项目编号已用完。");
     return parentId + "-" + String(number).padStart(2, "0");
   }
-
   async function saveEditor(form) {
     if (busy) return;
     const current = items.find(item => item.id === editId);
@@ -682,26 +685,32 @@ window.ProjectPortfolio = (() => {
       message.textContent = "请选择有效的目标研究部分。";
       return;
     }
-    if (targetId === current.parentId) {
+    if (targetId === current.parentId && current.id.startsWith(targetId + "-")) {
       message.textContent = "该项目已经属于这个研究部分。";
       return;
     }
     const fromName = parents.get(current.parentId).name;
     const toName = parents.get(targetId).name;
-    if (!window.confirm(`确认将“${current.name}”（${current.id}）从“${fromName}”移至“${toName}”？项目编号保持不变。`)) return;
+    const oldId = current.id;
+    const newId = nextProjectId(targetId);
+    if (!window.confirm(`确认将“${current.name}”从“${fromName}”移至“${toName}”，并将编号从 ${oldId} 改为 ${newId}？旧编号将保留为历史关联。`)) return;
     busy = true;
     button.disabled = true;
     button.textContent = "正在保存…";
     message.textContent = "正在更新 GitHub 项目记录…";
     try {
-      const moved = { ...current, parentId: targetId, updatedOn: exchange.today() };
+      const previousIds = [...new Set([...(current.previousIds ?? []), oldId])];
+      const moved = { ...current, id: newId, parentId: targetId, previousIds, updatedOn: exchange.today() };
       const next = items.map(item => item.id === current.id ? moved : item);
-      await commit(next, editSnapshot);
+      const oldIds = new Set([oldId, ...(current.previousIds ?? [])]);
+      const reviews = connection.reviews.map(review => oldIds.has(review.projectId)
+        ? { ...review, projectId: newId } : review);
+      await commit(next, editSnapshot, reviews);
       groupsOpen.add(targetId);
       editDialog.close();
       update();
-      returnFocus(main.querySelector('[data-project-id="' + current.id + '"]'));
-      notify(`已将 ${current.id} 移至“${toName}”，编号及相关历史记录已保留。`);
+      returnFocus(main.querySelector('[data-project-id="' + newId + '"]'));
+      notify(`已将 ${oldId} 更新为 ${newId} 并移至“${toName}”；旧编号及审核关联已保留。`);
     } catch (error) {
       message.textContent = error.message;
     } finally {
@@ -710,7 +719,6 @@ window.ProjectPortfolio = (() => {
       button.textContent = "调整所属研究部分";
     }
   }
-
   function returnFocus(preferred) {
     const fallback = main.querySelector("[data-add-project]");
     const visible = preferred?.getClientRects().length ? preferred : fallback;

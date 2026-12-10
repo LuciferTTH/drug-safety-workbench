@@ -618,6 +618,17 @@ window.ProjectPortfolio = (() => {
           <label class="full">验收或阻塞依据 <span class="muted">（验收时必填）</span>
             <textarea name="evidence" rows="2" maxlength="1000" placeholder="填写材料编号或说明…">${escape(data.evidence)}</textarea></label>
         </div>
+        ${connection && editId ? `<fieldset class="project-move">
+          <legend>管理员操作 · 调整所属研究部分</legend>
+          <p class="field-help">项目编号保持不变，继续关联原有提交、审核记录和 Notion 条目。</p>
+          <label for="move-project-parent">目标研究部分<select id="move-project-parent">
+            ${Array.from(parents.values()).map(parent =>
+              `<option value="${parent.id}" ${parent.id === data.parentId ? "selected" : ""}>${parent.id} · ${escape(parent.name)}</option>`
+            ).join("")}
+          </select></label>
+          <p id="project-move-message" class="field-help" role="status" aria-live="polite"></p>
+          <div class="button-row"><button type="button" class="button" data-move-project>调整所属研究部分</button></div>
+        </fieldset>` : ""}
         <p class="error-message" id="project-edit-error" role="alert"></p>
         <div class="button-row"><button type="button" class="button" data-close-editor>取消</button><button type="submit" class="button primary">保存到 GitHub</button></div>
       </form>`;
@@ -659,6 +670,44 @@ window.ProjectPortfolio = (() => {
       busy = false;
       button.disabled = false;
       button.textContent = "保存到 GitHub";
+    }
+  }
+
+  async function moveProject(button) {
+    if (busy || !connection || !editId) return;
+    const current = items.find(item => item.id === editId);
+    const targetId = document.getElementById("move-project-parent")?.value;
+    const message = document.getElementById("project-move-message");
+    if (!current || !parents.has(targetId)) {
+      message.textContent = "请选择有效的目标研究部分。";
+      return;
+    }
+    if (targetId === current.parentId) {
+      message.textContent = "该项目已经属于这个研究部分。";
+      return;
+    }
+    const fromName = parents.get(current.parentId).name;
+    const toName = parents.get(targetId).name;
+    if (!window.confirm(`确认将“${current.name}”（${current.id}）从“${fromName}”移至“${toName}”？项目编号保持不变。`)) return;
+    busy = true;
+    button.disabled = true;
+    button.textContent = "正在保存…";
+    message.textContent = "正在更新 GitHub 项目记录…";
+    try {
+      const moved = { ...current, parentId: targetId, updatedOn: exchange.today() };
+      const next = items.map(item => item.id === current.id ? moved : item);
+      await commit(next, editSnapshot);
+      groupsOpen.add(targetId);
+      editDialog.close();
+      update();
+      returnFocus(main.querySelector('[data-project-id="' + current.id + '"]'));
+      notify(`已将 ${current.id} 移至“${toName}”，编号及相关历史记录已保留。`);
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      busy = false;
+      button.disabled = false;
+      button.textContent = "调整所属研究部分";
     }
   }
 
@@ -865,6 +914,11 @@ window.ProjectPortfolio = (() => {
     saveEditor(event.target);
   });
   editDialog.addEventListener("click", event => {
+    const move = event.target.closest("[data-move-project]");
+    if (move) {
+      moveProject(move);
+      return;
+    }
     const guestUpdate = event.target.closest("[data-submit-update]");
     if (guestUpdate) {
       const item = items.find(row => row.id === guestUpdate.dataset.submitUpdate);

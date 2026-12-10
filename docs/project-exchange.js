@@ -153,8 +153,11 @@ window.ProjectExchange = (() => {
   function itemFromRow(row, current, parents) {
     const id = String(row["子项目编号"] ?? "").trim();
     const parentId = String(row["父项目编号"] ?? "").trim();
+    if (current && parentId !== current.parentId) {
+      throw new Error("已有项目调整所属研究部分时，请使用管理员操作同步更新项目编号。");
+    }
     if (!itemIdPattern.test(id) || !parents.has(parentId) || (!current && !id.startsWith(parentId + "-"))) {
-      throw new Error("编号与所属研究部分不匹配，请使用如 WP02-03 的编号。");
+      throw new Error("新项目编号需与所属研究部分一致；已有项目请保留原编号。");
     }
     const candidate = { ...current };
     const keys = ["name", "deliverable", ...editableFields];
@@ -177,16 +180,23 @@ window.ProjectExchange = (() => {
       years: [],
       ...candidate,
       ...cleanFields(candidate),
-      id,
-      parentId,
+      id: current?.id || id,
+      parentId: current?.parentId || parentId,
+      previousIds: current?.previousIds ?? [],
       origin: current?.origin || "notion",
       updatedOn: today()
     };
   }
-
   function prepareImport(rows, items, parents) {
     if (!Array.isArray(rows) || rows.length > 500) throw new Error("每次最多预览 500 条子项目记录。");
-    const currentItems = new Map(items.map(item => [item.id, item]));
+    const currentItems = new Map();
+    for (const item of items) {
+      for (const id of new Set([item.id, ...(item.previousIds ?? [])])) {
+        const existing = currentItems.get(id);
+        if (existing && existing !== item) throw new Error("项目编号历史关联存在冲突，请先核对 GitHub 记录。");
+        currentItems.set(id, item);
+      }
+    }
     const counts = new Map();
     for (const row of rows) {
       const id = String(row["子项目编号"] ?? "").trim();
@@ -215,29 +225,37 @@ window.ProjectExchange = (() => {
   function projectRecords(records, plan, parents, options) {
     if (!Array.isArray(records)) throw new Error("项目记录格式有误。");
     const recorded = new Map();
+    const aliases = new Map();
     for (const row of records) {
+      const previousIds = row?.previousIds ?? [];
       if (!row || typeof row.id !== "string" || !itemIdPattern.test(row.id) ||
-          !parents.has(row.parentId) || recorded.has(row.id)) {
+          !parents.has(row.parentId) || recorded.has(row.id) || !Array.isArray(previousIds) ||
+          previousIds.length > 50 || new Set(previousIds).size !== previousIds.length ||
+          previousIds.some(id => typeof id !== "string" || !itemIdPattern.test(id) || id === row.id)) {
         throw new Error("项目记录中存在无效或重复的编号。");
       }
-      recorded.set(row.id, row);
+      const normalized = { ...row, previousIds };
+      for (const id of [row.id, ...previousIds]) {
+        if (aliases.has(id)) throw new Error("项目记录中存在冲突的历史编号。");
+        aliases.set(id, normalized);
+      }
+      recorded.set(row.id, normalized);
     }
     const items = plan.map(item => {
-      const row = recorded.get(item.id);
-      recorded.delete(item.id);
+      const row = aliases.get(item.id);
+      if (row) recorded.delete(row.id);
       const progress = Object.fromEntries(editableFields.map(field => [field, row?.[field]]));
-      return { ...item, parentId: row?.parentId ?? item.parentId,
+      return { ...item, id: row?.id ?? item.id, previousIds: row?.previousIds ?? [], parentId: row?.parentId ?? item.parentId,
         ...cleanFields({ ...item, ...progress }, options), origin: "proposal", updatedOn: dateValue(row?.updatedOn) };
     });
     for (const row of recorded.values()) {
       items.push({
-        ...cleanFields(row, options), id: row.id, parentId: row.parentId, years: [],
+        ...cleanFields(row, options), id: row.id, parentId: row.parentId, previousIds: row.previousIds, years: [],
         updatedOn: dateValue(row.updatedOn), origin: row.origin === "notion" ? "notion" : "added"
       });
     }
     return items;
   }
-
   function submissionDraft(record, parents) {
     const { parentId, existingId = "", fields } = record;
     if (!parents.has(parentId) || !fields?.progress) throw new Error("提交中缺少研究部分或项目情况。");

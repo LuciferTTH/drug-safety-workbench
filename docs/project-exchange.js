@@ -153,7 +153,7 @@ window.ProjectExchange = (() => {
   function itemFromRow(row, current, parents) {
     const id = String(row["子项目编号"] ?? "").trim();
     const parentId = String(row["父项目编号"] ?? "").trim();
-    if (!itemIdPattern.test(id) || !parents.has(parentId) || !id.startsWith(parentId + "-")) {
+    if (!itemIdPattern.test(id) || !parents.has(parentId) || (!current && !id.startsWith(parentId + "-"))) {
       throw new Error("编号与所属研究部分不匹配，请使用如 WP02-03 的编号。");
     }
     const candidate = { ...current };
@@ -201,7 +201,7 @@ window.ProjectExchange = (() => {
         if (id && counts.get(id) > 1) throw new Error("同一批次内编号重复。");
         const previous = currentItems.get(id);
         const next = itemFromRow(row, previous, parents);
-        const fields = ["name", "deliverable", ...editableFields];
+        const fields = ["name", "deliverable", "parentId", ...editableFields];
         const updated = fields.filter(key => previous?.[key] !== next[key]);
         if (previous && !updated.length) unchanged += 1;
         else changes.push({ previous, next, fields: updated });
@@ -217,7 +217,7 @@ window.ProjectExchange = (() => {
     const recorded = new Map();
     for (const row of records) {
       if (!row || typeof row.id !== "string" || !itemIdPattern.test(row.id) ||
-          !parents.has(row.parentId) || !row.id.startsWith(row.parentId + "-") || recorded.has(row.id)) {
+          !parents.has(row.parentId) || recorded.has(row.id)) {
         throw new Error("项目记录中存在无效或重复的编号。");
       }
       recorded.set(row.id, row);
@@ -226,7 +226,8 @@ window.ProjectExchange = (() => {
       const row = recorded.get(item.id);
       recorded.delete(item.id);
       const progress = Object.fromEntries(editableFields.map(field => [field, row?.[field]]));
-      return { ...item, ...cleanFields({ ...item, ...progress }, options), origin: "proposal", updatedOn: dateValue(row?.updatedOn) };
+      return { ...item, parentId: row?.parentId ?? item.parentId,
+        ...cleanFields({ ...item, ...progress }, options), origin: "proposal", updatedOn: dateValue(row?.updatedOn) };
     });
     for (const row of recorded.values()) {
       items.push({
@@ -240,8 +241,8 @@ window.ProjectExchange = (() => {
   function submissionDraft(record, parents) {
     const { parentId, existingId = "", fields } = record;
     if (!parents.has(parentId) || !fields?.progress) throw new Error("提交中缺少研究部分或项目情况。");
-    if (existingId && (!itemIdPattern.test(existingId) || !existingId.startsWith(parentId + "-"))) {
-      throw new Error("已有子项目编号与研究部分不匹配。");
+    if (existingId && !itemIdPattern.test(existingId)) {
+      throw new Error("已有子项目编号格式不正确。");
     }
     return { parentId, existingId, fields: cleanFields({ ...fields, status: fields.status || "todo" }),
       changesStatus: Boolean(fields.status) };
@@ -265,8 +266,8 @@ window.ProjectExchange = (() => {
     const parentId = /^WP0[1-5]\b/.exec(values.parent)?.[0];
     if (!parents.has(parentId) || !values.progress) throw new Error("请通过网站的项目提交表单填写研究部分和项目情况。");
     const existingId = values.existingId || "";
-    if (existingId && (!itemIdPattern.test(existingId) || !existingId.startsWith(parentId + "-"))) {
-      throw new Error("已有子项目编号与研究部分不匹配。");
+    if (existingId && !itemIdPattern.test(existingId)) {
+      throw new Error("已有子项目编号格式不正确。");
     }
     return submissionDraft({ parentId, existingId, fields: values }, parents);
   }

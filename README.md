@@ -1,4 +1,4 @@
-# 药品安全研究工作台 v0.4.0
+# 药品安全研究工作台 v0.4.1
 
 工作台基于标书 v2.4，涵盖项目层级、状态看板、年度路线图，以及任务、数据接入和成果审核演示。预置五个研究部分与 25 个子项目。
 
@@ -15,6 +15,10 @@
 3. 新增、编辑和 CSV 导入都会写入 GitHub。浏览器旧记录可在「迁移此浏览器的旧记录」中核对后提交。
 
 [工作台](https://lucifertth.github.io/drug-safety-workbench/) · [私有数据仓库](https://github.com/LuciferTTH/drug-safety-workbench-data) · [GitHub 令牌说明](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
+
+## 管理员调整所属研究部分
+
+管理员连接 GitHub 后，在子项目详情选择「调整所属研究部分」并确认。操作保留原子项目编号，以及已有提交、审核记录和 Notion 关联。
 
 ## 项目提交和审核
 
